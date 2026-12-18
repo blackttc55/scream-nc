@@ -34,7 +34,7 @@ phase-1 bring-up, then swaps the execution backend for the **Scream-P100** playb
 
 ## Benchmarks
 
-![Benchmark charts](assets/benchmark.svg)
+<p align="center"><img src="assets/benchmark.svg" alt="Scream-NC benchmark charts" width="100%"></p>
 
 Reference box: i9-9820X (10C/20T, AVX-512), ~110 GiB DDR4-2400, 2× Tesla P100-PCIE-16GB
 (sm_60, main = watercooled `65:00` x16, peer = air `18:00` x8), CUDA 12.9.2, g++-14.
