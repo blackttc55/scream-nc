@@ -96,6 +96,14 @@ main, and GPU1 (bus `18:00.0`, air x8 P100) CUDA1 peer.
 - `--promote 3`: LRU PCIe promotions slower than `--promote 0`.
 - MTP depth 3: 76 vs 88.6 tok/s (depth 2).
 
+## Prompt lookup + profile learning
+
+- Prompt n-gram lookup drafter added to `step_mtp_greedy` (default `NC_LOOKUP_N=6`, opt-out
+  `NC_LOOKUP=0`): ≥2-token matches trusted, ≥3 expands to depth 3; copy-heavy prompt test
+  +10.7% decode (86.3 vs 78.0 tok/s) with unchanged math smoke/acceptance.
+- Added `scripts/merge-route-profiles.py` to merge `NC_ROUTE_DUMP` captures into a workload-
+  matched route profile (normalized per-layer blending, default 35% new weight).
+
 ## Roadmap
 
 See [`ROADMAP.md`](ROADMAP.md): 3×P100 multi-peer (~110–120 tok/s estimate), 4×P100 for

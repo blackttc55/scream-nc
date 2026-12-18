@@ -1,0 +1,11 @@
+[nc] Tekken v15 tokenizer loaded (262144 vocab) in 0.22s
+[nc] Expert route profile: /home/syndicatez790/.local/share/strata-nemochonk/route-profile.txt (28 MoE layers x 512 experts)
+[nc] Loading Mistral 5 NemoChonk (40 blocks: 32 GDP, 8 DSA, 28 MoE, 4 Dense, H=3072) on 1 GPU(s)...
+[nc] Loaded in 20.15s | CPU=15 thr (mxfp4=avx512, sk=avx2) | FP8_linears=0 | SK_experts=0 | P2P=0 | overlap=1 | promote=0 | MTP=1
+[nc]   GPU 0 (Tesla P100-PCIE-16GB, sm_60 FP16-TC, blocks 0..39): dense=6.85 GiB, kv+scratch=0.76 GiB, experts=7.13 GiB (79/512 slots/MoE = 15.4%)
+[nc]   Peer GPU 1 (Tesla P100-PCIE-16GB, sm_60, direct_signal=1): experts=14.80 GiB (164/512 slots/MoE = 32.0%)
+[nc]   Total VRAM experts: 7047/14848 (47.5%, peer=4756) | Host RAM experts: 24.28 GiB
+[nc] Prompt tokens (79): 1 36 3745 69242 1322 7435 1719 1449 1557 1032 1034 2358 23665 37 3 96391 1327 6417 3447 15473 1413 7231 18116 3025 ...
+[THINK]I'll respond exactly text nothing else. Make sure punctuation exact. User asks repeat. I should output the two sentences. No quotes.[/THINK]The copper lantern hangs beside the quiet harbor, while seven silver gulls circle the weathered pier and a distant bell counts the evening tide. The old cartographer folds his map carefully, checks the brass compass one final time, and walks toward the lighthouse stairs.
+[nc] pp: 79 tok in 0.409s (192.94 tok/s) | tg: 83 tok in 0.950s (86.33 tok/s) | VRAM expert hits: 16.4% (4834/29440, promos=0)
+[nc] MTP: accepted=52/72 (72.2%, 2.73 tok/step)

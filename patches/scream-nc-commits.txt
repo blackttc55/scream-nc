@@ -6,3 +6,4 @@ d09b19c docs(engine-nemochonk): record live fast P100 engine, benchmarks and rem
 5baec12 engine-nemochonk: overlap MoE planning with mixer, W1 512-thread fast kernel, CPU 14 threads, gated split-GDP experiment
 3938d4a engine-nemochonk: default CPU AVX-512 threads to 16 (80% SMT) per operator
 997f88a engine-nemochonk: balance experts onto peer, sequential AVX-512 CPU rows, 15 threads/default + 0.35 GiB reserve
+0f3fe87 engine-nemochonk: prompt n-gram lookup drafter with MTP cache alignment

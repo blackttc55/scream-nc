@@ -19,6 +19,7 @@ phase-1 bring-up, then swaps the execution backend for the **Scream-P100** playb
 - **P100-native MXFP4 expert kernels** (E2M1 `half2` LUT, W1 512-thread, sorted groups)
 - **Q8_0 dense with Q8_1 activation quant + software DP4A** on `sm_60`
 - **GDP recurrence rewrite**, **MoE launch/plan overlap**, **MTP depth 2**
+- **Prompt n-gram lookup drafter** (exact-verified, combines with MTP; opt-out `NC_LOOKUP=0`)
 - **Route-profile static expert cache** + **AVX-512 CPU expert fallback** (sequential-row GEMV, 15 threads optimum)
 - **256K context** for ~1.66 GiB extra VRAM vs 128K (mostly 8 trunk + MTP DSA caches)
 
@@ -153,6 +154,7 @@ Full deployment, reasoning levels, tokenizer/alternation fix, rollback and flags
 | **MoE planning overlap** | router/down launched before mixer; event sync + host plan after mixer/wide-write | `moe_begin` 2.7 → 1.7 ms |
 | **AVX-512 CPU experts** | `nc_cpu_mxfp4_avx512.cpp`, runtime dispatch, sequential-row GEMV, 15 threads | `cpu_sync` ~11.3 → 6.7 ms |
 | **MTP depth 2 + static cache** | shorter verify window, `--promote 0`, route profile | 76 → 88.6 tok/s |
+| **Prompt n-gram lookup** | exact-verified drafts from prompt/context history combine with MTP; copy-heavy prompt test 78 → 86 tok/s (+10%) | opt-out `NC_LOOKUP=0`; `NC_LOOKUP_N=6` default |
 | **Balanced peer experts** | main 79 / peer 164 slots; hot experts on peer overlap mixer; `NC_EXPERT_BALANCE=0.05` | **96.4 → 108.9 tok/s**; prefill 240 → 276 |
 | **Sequential AVX-512 CPU rows** | contiguous packed-row reads in CPU MXFP4 GEMV | +~3%; CPU miss path faster |
 | **256K context** | 8 trunk + MTP DSA caches + indexer scratch (~13.25 KiB/token) | ~1.66 GiB vs 128K, small speed cost |
@@ -191,7 +193,7 @@ that needs a 4×P100 target and a dedicated model/route profile. See [`docs/ROAD
 ├── bench/                    # standalone kernel microbenchmarks
 ├── assets/                   # banner, architecture and benchmark SVGs
 ├── configs/                  # Strata server config, systemd unit, Pi models, route profile
-├── scripts/                  # download model, bench, thread sweep, route profile dump
+├── scripts/                  # download model, bench, thread sweep, route dump + merge, CLI
 ├── patches/                  # phase-1 Strata fork patch + commit lists
 ├── benchmarks/logs/          # raw measured logs (thread sweep, profiles, stages)
 └── docs/

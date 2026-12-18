@@ -99,6 +99,21 @@ MTP step profile (depth 2): ~22.9 ms/step — `verify_fwd` 18.16, `draft_mtp` 1.
 | **`--promote 0` + route profile** | static route-profile cache beat LRU promotion; hit rate ~44% → ~84–88% (profile-weighted) |
 | **256K context** | only ~1.66 GiB extra vs 128K (DSA caches + scratch) |
 
+## Prompt n-gram lookup drafter (2026-12-18)
+
+`step_mtp_greedy` now maintains committed-token history and an N-gram lookup map
+(default `NC_LOOKUP_N=6`; disable with `NC_LOOKUP=0`). A match is trusted only when it
+supplies **at least 2 continuation tokens**; with 3+ matches the draft window expands to
+depth 3. MTP hidden/cache steps still advance for the chosen draft tokens, while the
+output-head argmax is skipped for lookup-supplied positions. Verification remains exact
+trunk greedy, so outputs are unchanged.
+
+- Copy-heavy prompt test: **86.3 vs 78.0 tok/s** (+10.7%), acceptance 2.73 vs 2.44 tok/step.
+- Math smoke unchanged: `391`, 15/16 accepted, ~123 tok/s.
+- Generic benchmark prompt: roughly neutral to slightly positive (draft_head work skipped on matches).
+- Route-profile learning helper: [`scripts/merge-route-profiles.py`](../scripts/merge-route-profiles.py)
+  merges `NC_ROUTE_DUMP` captures into a profile (normalized per layer, default 35% new weight).
+
 ## Tried and rejected (kept opt-in or removed)
 
 - **S2_K / S3_K / S4_K expert sidecars** (`nc-quant-experts`, `NC_EXPERT_S2K`): S2 fits 99.7% experts in VRAM and ran ~42.5 tok/s MTP0, but row cos ~0.87–0.92 → gibberish. S3 (cos ~0.97) still garbled; S4 (cos ~0.9926) had no VRAM win. Default remains exact MXFP4.

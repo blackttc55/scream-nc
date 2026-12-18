@@ -53,7 +53,7 @@ Current: 8 mixed DIMMs (6×16 + 2×8 GB) at DDR4-2400, 14 ranks, triad **~43.8 G
 ## Engine work worth trying next
 
 - **Multi-peer / 3–4 GPU expert-parallel** (biggest speed lever for Nano; prerequisite for Flash).
-- **Prompt n-gram lookup drafting** (edit-heavy workloads; Scream q4e got large gains).
+- ~~Prompt n-gram lookup drafting~~ — implemented 2026-12-18 (`NC_LOOKUP`, 6-gram, depth-3 when match≥3; copy-heavy +10.7%).
 - **Graph capture** for decode windows / reduce launch overhead.
 - **Prefill cold-expert staging** (currently CPU-miss-bound on long prompts).
 - Revisit **split GDP** if P2P scheduling improves; currently gated off (regressed).

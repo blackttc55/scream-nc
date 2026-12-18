@@ -151,6 +151,10 @@ curl -s http://127.0.0.1:8082/v1/chat/completions \
 - Current live context: **262,144 tokens** (`--ctx 262144`). Doubling from 128K costs ~1.66 GiB
   on main (8 trunk + MTP DSA caches, ~11.25 KiB/token, plus 2 KiB/token fp32 indexer scratch).
   The Pi `models.json` `contextWindow` must match (262144).
+- Route-profile learning: set `NC_ROUTE_DUMP=/path/dump.txt` when stopping/restarting the engine to
+  capture expert hit counts, then merge with
+  `python3 scripts/merge-route-profiles.py configs/route-profile.next.txt configs/route-profile.txt dump.txt`
+  and point `NC_ROUTE_FILE` at the merged file.
 - Expert placement: `NC_EXPERT_BALANCE` default **0.05** balances hot experts onto peer; set
   `NC_EXPERT_BALANCE=0` to restore old sequential placement. `--vram-reserve-gb 0.35` gives
   79 main / 164 peer slots per MoE (243 total) and leaves ~300–400 MiB free per card.
@@ -165,7 +169,7 @@ systemctl --user enable --now strata-nemochonk
 The phase-1 config `strata-nemochonk.json` points at
 `Strata-nemochonk/build-nc/strata-nemochonk` (~40–50 tok/s, native Q8_0 dense). Keep whichever
 fallback service you trust enabled only one at a time (`Conflicts=` in the unit template).
-- Live engine env switches worth knowing: `NC_PROFILE=1` (phase timers), `NC_EXPERT_BALANCE` (slot placement bias, default 0.05; 0 disables),
+- Live engine env switches worth knowing: `NC_PROFILE=1` (phase timers), `NC_EXPERT_BALANCE` (slot placement bias, default 0.05; 0 disables), `NC_LOOKUP` (prompt n-gram drafter, default on; 0 disables), `NC_LOOKUP_N` (ngram length, default 6),
   `NC_ROUTE_FILE`, `NC_NO_SPLIT_OUTPUT=1`, `NC_P100_NO_Q8=1`, `NC_P100_FP16_DENSE=1`,
   `NC_P100_BF16=1`, `NC_SPLIT_GDP=1` (gated experiment), `NC_GPU_EXPERT_CACHE=1` (gated),
   `NC_EXPERT_S2K` (lossy sidecar opt-in).
