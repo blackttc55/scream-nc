@@ -1,0 +1,14 @@
+[nc] Tekken v15 tokenizer loaded (262144 vocab) in 0.21s
+[nc] Expert route profile: /home/syndicatez790/.local/share/strata-nemochonk/route-profile.txt (28 MoE layers x 512 experts)
+[nc] Loading Mistral 5 NemoChonk (40 blocks: 32 GDP, 8 DSA, 28 MoE, 4 Dense, H=3072) on 2 GPU(s)...
+[nc] Loaded in 14.71s | CPU=18 thr (mxfp4=avx2-fma, sk=avx2) | FP8_linears=0 | SK_experts=0 | P2P=1 | overlap=1 | promote=0 | MTP=1
+[nc]   GPU 0 (Tesla P100-PCIE-16GB, sm_60 FP16-TC, blocks 0..20): dense=2.22 GiB, kv+scratch=0.32 GiB, experts=12.23 GiB (262/512 slots/MoE = 51.2%)
+[nc]   GPU 1 (Tesla P100-PCIE-16GB, sm_60 FP16-TC, blocks 21..39): dense=2.96 GiB, kv+scratch=0.32 GiB, experts=11.50 GiB (264/512 slots/MoE = 51.6%)
+[nc]   Total VRAM experts: 7626/14848 (51.4%, peer=0) | Host RAM experts: 22.48 GiB
+[nc prof] 16 decode calls, avg ms/call: total=41.69 | emb/xfer=0.02 | wide_read=0.90 | moe_begin=2.34 | mix_gdp=11.48 | mix_dsa=1.82 | wide_write=0.42 | dense=1.67 | moe_finish=23.03
+[nc prof detail] per-call: finish_host=38.82 ms | gpu_launch=0.24 ms (45986 tasks) | peer_wait=0.00 ms | cpu_sync=37.64 ms (9574 tasks/4913 groups) | finish_calls=530
+[nc] MTP: accepted=40/72 (55.6%, 2.67 tok/step)
+
+| Mode | GPUs | Prompt (tok) | Gen (tok) | pp (tok/s) | tg (tok/s) | VRAM Hit% | Promotes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| MTP | 2 | 128 | 64 | 190.00 | 49.75 | 87.0% | 0 |

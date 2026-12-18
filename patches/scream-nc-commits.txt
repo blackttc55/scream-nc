@@ -1,0 +1,7 @@
+5577310 engine-nemochonk: scaffold P100-native Nano engine + profile baseline/M1 DMA cache prototype
+074041b engine-nemochonk: gate DMA cache prototype behind NC_GPU_EXPERT_CACHE=1
+1cddbb5 engine-nemochonk: fast P100 decode kernels + AVX-512 CPU + peer path
+a9bd528 engine-nemochonk: split output head across both P100s (P2P), AVX-512 CPU defaults, MTP depth 2
+d09b19c docs(engine-nemochonk): record live fast P100 engine, benchmarks and remaining ideas
+5baec12 engine-nemochonk: overlap MoE planning with mixer, W1 512-thread fast kernel, CPU 14 threads, gated split-GDP experiment
+3938d4a engine-nemochonk: default CPU AVX-512 threads to 16 (80% SMT) per operator

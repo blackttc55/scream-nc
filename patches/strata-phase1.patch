@@ -1,0 +1,3286 @@
+From 8bd7292a6aedfebed9a72e3ea9e5f8f574d698a5 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 19:08:53 -0500
+Subject: [PATCH 01/11] P100 sm60 + Strata server bring-up: NemoChonk Nano GGUF
+ protocol/tokenizer/serve wiring
+
+---
+ HELP-TASKS.md                       | 111 ++++++++++++++++++++++++++++
+ engine/src/nemochonk/nc_gguf.hpp    |   9 ++-
+ engine/src/nemochonk/nc_main.cpp    |  25 +++++--
+ terminal/serve/frontend.py          |  21 +++++-
+ terminal/serve/nemochonk_dialect.py |   9 ++-
+ terminal/serve/nemochonk_kind.py    |  49 ++++++++++++
+ terminal/serve/server.py            |  35 ++++++---
+ terminal/tools/strata_tokenizer.py  |  30 +++++++-
+ 8 files changed, 261 insertions(+), 28 deletions(-)
+ create mode 100644 HELP-TASKS.md
+
+diff --git a/HELP-TASKS.md b/HELP-TASKS.md
+new file mode 100644
+index 000000000..109c2b3b5
+--- /dev/null
++++ b/HELP-TASKS.md
+@@ -0,0 +1,111 @@
++# Mistral 5 Nano on Strata (2x P100) — tasks for a helper LLM
++
++## Current working state (2026-12-17 19:10 EST)
++
++- Model: `mistralai/NemoChonk-Nano-95B-A7B-Preview` (Mistral 5 Nano), GGUF from
++  `foobarbif/Mistral-5-Nano-NemoChonk-95B-A7B-B70-GGUF` (native MXFP4 experts, Q8_0 dense, DSA, MTP blk.40).
++  Files in `~/data/nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-0000{1,2}-of-00002.gguf` (SHA-256 verified).
++- Engine fork: `~/Projects/Strata-nemochonk` (branch `feat/nemochonk-nano-95b` from RubenTorney/Strata),
++  built P100 sm_60: `~/Projects/Strata-nemochonk/build-nc/strata-nemochonk`.
++  Build command:
++  `cmake -S engine/src/nemochonk -B build-nc -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_COMPILER=$HOME/Projects/Strata-build/cuda-12.9.2-glibc244/bin/nvcc -DCMAKE_CUDA_ARCHITECTURES=60 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CUDA_HOST_COMPILER=g++-14 -DCUDAToolkit_ROOT=$HOME/Projects/Strata-build/cuda-12.9.2-glibc244 && cmake --build build-nc -j 8`
++- Tokenizer: `~/.local/share/strata-nemochonk/tokenizer` (generated from the GGUF metadata by
++  `terminal/tools/strata_tokenizer.py`; added `tekken-num3` pre-tokenizer rule; 262144 vocab, 532391 merges).
++- Live service: `systemctl --user status strata-nemochonk.service` on `:8082` (Strata server from
++  `~/Projects/Strata-nemochonk/terminal/serve/server.py`, run under
++  `~/data/scream-q4e/strata-v0.2.9/.venv/bin/python`).
++  Config: `~/.local/share/strata-nemochonk/strata-nemochonk.json`
++  (`--gpus 2 --gpu-ids 1,2 --ctx 32768 --promote 0 --mtp 0`).
++  Rollback: `systemctl --user disable --now strata-nemochonk && systemctl --user enable --now strata-qwen-scream-q5.service`
++  (Q5 Qwen4 Scream model files were kept; old model packs deleted).
++- Pi entry: `~/.pi/agent/models.json`, id still `qwen4-abl-q8` (kept for extension compatibility; server
++  accepts alias `qwen4-abl-q8`), contextWindow 32768, name updated. Backup: `models.json.bak-nemochonk-20261217`.
++- Patches already made on this branch:
++  - `nc_gguf.hpp`: GGUF split/block parser stops before `blk.40` MTP block; `cfg.has_mtp` detected;
++    optional `nemochonk.ssm.decay_min` parsed, default decay bound disabled for Nano.
++  - `nc_main.cpp`: `--serve` protocol fixed to Strata's real line protocol: `PP <done> <total> <ms> <tok/s>`,
++    `T <id>`, `DONE <gen> <prompt_tokens> <prompt_ms> <decode_ms> <finish> 0 0 0 0 0`, `READY <ctx>`.
++  - `terminal/serve/server.py`, `nemochonk_kind.py`, `nemochonk_dialect.py`, `frontend.py`:
++    full serve wiring (ctx flag `--ctx`, family `nemochonk`, parser selection, stop ids, reasoning effort
++    mapping, `[TOOL_CALLS]`/`[CALLS]` dialect, template `bos_token`/`eos_token`, sampling key handling).
++  - `terminal/tools/strata_tokenizer.py`: `tekken-num3` pre-tokenizer + short special id keys (`eos`, etc.).
++- Measured on this box (i9-9820X 10C/20T, 109 GiB RAM, P100 x8 + P100 x16, no tensor cores):
++  - Load: ~17–22 s (page cache warm), VRAM ~15.0 GiB/card, host arena ~26 GiB with `--promote 0`.
++  - VRAM experts: ~5981/14336 (41.7%), ~43% hit on short prompts.
++  - Decode ~40–43 tok/s (greedy, reasoning low), prefill ~100–170 tok/s on short prompts.
++  - `--promote 3` (LRU, 48 GiB host arena) measured slower on a 220-token prompt (~34.7 tok/s) than
++    `--promote 0` (~42.5 tok/s on short prompts) — re-measure carefully with the same prompt.
++  - Unit tests `./build-nc/nc_unit_test` all pass on sm_60.
++- Other model files: Qwen4 Scream Q5 kept in `~/data/scream-models-q5` + `~/data/scream-q4e`
++  (service `strata-qwen-scream-q5.service`, currently disabled for rollback). Disk free ~365 GB.
++
++## Priority tasks (independent; pick one and report diffs + measurements)
++
++1. **P100 sm_60 dense/prefill path** (`engine/src/nemochonk/nc_kernels.cu`, `nc_engine.cu`)
++   `nc_bf16_linear` / `nc_bf16_linear_f32` / `nc_linear` take the `sm75_scratch` branch on sm_60:
++   they convert whole weight matrices BF16→FP16 on every prefill call (`k_bf16_to_f16` into `d_fp8_deq`)
++   and call `cublasGemmEx` with `CUBLAS_GEMM_DEFAULT_TENSOR_OP`. On P100 there are no tensor cores and
++   the scratch (`max_linear_elems`, incl. `output.weight` 262144×3072 ≈ 1.6 GB) wastes VRAM. Implement a
++   clean sm_60 path: use `CUBLAS_GEMM_DEFAULT` (not TENSOR_OP) with FP16/FP32, cache/convert dense weights
++   at load where cheap (avoid per-call whole-matrix conversion), or write a tiled P100 FP16/FP32 GEMM.
++   Verify: no cuBLAS errors, lower scratch VRAM (more expert slots), faster prefill, same greedy answers.
++2. **MTP support for GGUF** (`nc_engine.cu`, `nc_gguf.hpp`, `nc_main.cpp`)
++   `strata-nemochonk` skips MTP when `is_gguf` (`if (opts.load_mtp && cfg_.has_mtp && !impl_->is_gguf ...)`).
++   foobarbif GGUF has the MTP block at `blk.40.*`:
++   `blk.40.nextn.{eh_proj,enorm,hnorm,shared_head_norm}.weight`, `blk.40.{attn_norm,ffn_norm}.weight`,
++   `blk.40.attn_{q,k,v,output}.weight`, `blk.40.indexer.*`, `blk.40.ffn_gate_inp.weight`,
++   `blk.40.exp_probs_b.bias`, `blk.40.ffn_{latent_down,latent_up,routed_norm,pre_exp_norm}.weight`,
++   `blk.40.ffn_{up_down}_shexp.weight`/`ffn_down_shexp.weight`, `blk.40.ffn_{up,down}_exps.weight` (experts),
++   `blk.40.hc_*` if needed. Wire loading into `MtpWeights` (check safetensors MTP path and whether MTP experts
++   are loaded via `load_moe_experts_placed`), enable `--mtp 1 --mtp-depth 3`. Verify greedy output is
++   bit-identical to `--mtp 0` and measure tok/s on the 2×P100 box.
++3. **Dual-P100 placement / expert cache tuning** (`nc_engine.cu`, main)
++   GPU id1 is `18:00.0` (x8, 6.13 GB/s), GPU id2 is `65:00.0` (x16, 12.32 GB/s). Currently equal split
++   `--split 21` (21 blocks on gpu1 / 19+head on gpu2). Benchmark `--split` {18,19,20,21,22}, `--promote`
++   {0,1,2,3}, `--vram-reserve-gb`, `--vram-experts-gb`, `--cpu-threads`, using a fixed prompt (same
++   tokens, T=0) and `strata-nemochonk --bench --pp 64,512 --tg 128 --repeats 1 ...`. Also consider
++   expert-parallel per-layer split (like Scream q4e) instead of pipeline split. Deliver the best args and
++   if useful a patch; measure VRAM hit rate / tok/s.
++4. **Quantize experts so more fit in 32 GB VRAM** (`nc_gguf.hpp`, `nc_kernels.cu`, `nc_cpu_mxfp4*.cpp`)
++   MXFP4 experts are 47.9 GB; only 41.7% fit on 2×16 GB. Add loaders/kernels for smaller expert formats
++   from GGUF (`Q3_K`, `Q2_K`, `IQ3_XXS`, `IQ4_XS`, or Strata `S3_K`/`S2_K`) and/or produce a ≤24–28 GB
++   expert pack from the MXFP4 weights. Evaluate quality on a few prompts/MC and tok/s (should cut host
++   RAM/PCIe misses).
++5. **Server polish: STOP + reasoning budget + tool calls** (`terminal/serve/server.py`, `nemochonk_dialect.py`,
++   `frontend.py`, `nc_main.cpp`)
++   Engine `--serve` has no STOP handling yet (server cannot cancel/early-stop; `READY` has no `stop`).
++   Add STOP handling in the generation loop (atomic/read stdin thread or poll) and advertise `stop`.
++   Currently `thinking_enabled()` returns False for nemochonk so the server's thinking budget/wrap-up does
++   not cap `[THINK]`; add `[THINK]/[/THINK]` wrap-up on budget if practical (config `reasoning_budget_tokens`).
++   Test tool calls end-to-end via `/v1/chat/completions` with `tools` (template uses `[TOOL_CALLS]name[ARGS]{json}`),
++   and add tests in `terminal/tests/` for dialect/reasoning/tools.
++6. **Tokenizer/setup integration + parity** (`terminal/tools/strata_tokenizer.py`, `server.py`, `nc_main.cpp`)
++   Add `strata-nemochonk --export-tokenizer <gguf|safetensors dir> <dir>` writing `tokenizer.hf.json` +
++   `chat_template.jinja` (or call `_ensure_shape_tokenizer` for nemochonk) so `setup.py` can generate the
++   tokenizer dir automatically; compare token ids against official `tekken.json` / `mistral-common` on a
++   corpus. Also build llama.cpp PR #35028 (CUDA 12.9, `-DCMAKE_CUDA_ARCHITECTURES=60`) in a separate dir
++   and add a greedy parity script (same prompt ids → token compare / first-token KL) to validate the
++   P100 engine's outputs.
++7. **Vision tower (optional)** — Pixtral-style 30-layer encoder (image 1540, patch 14, merge 2,
++   `patch_merger`, adapters 2048→3072→3072, image token ids 10/12/13), CPU or GPU; convert
++   `mudler/.../mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf` or use llama.cpp mtmd; wire server image
++   input. Text-only is the current live mode.
++8. **Profiling/instrumentation** — add per-phase timings (dense/GDP/DSA/MoE router/experts/CPU overlap/
++   wide residual/output) behind an env flag; find where the ~40 tok/s goes and how much is CPU-expert vs
++   GPU. Report numbers.
++
++## Verification commands
++
++```bash
++# Unit tests (GPU; stop the service first to free the P100s: systemctl --user stop strata-nemochonk)
++cd ~/Projects/Strata-nemochonk && ./build-nc/nc_unit_test
++
++# Direct engine smoke (needs both P100s free)
++MODEL=$HOME/data/nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf
++./build-nc/strata-nemochonk --model "$MODEL" --chat "Reply with exactly: ok" --reasoning low \
++  --gen 32 --temp 0 --gpus 2 --gpu-ids 1,2 --ctx 32768 --promote 0 --mtp 0
++
++# Live endpoint
++curl -s http://127.0.0.1:8082/v1/chat/completions -H 'Content-Type: application/json' \
++ -d '{"model":"nemochonk-nano-95b","messages":[{"role":"user","content":"What is 17*23?"}],"max_tokens":128,"temperature":0}'
++```
+diff --git a/engine/src/nemochonk/nc_gguf.hpp b/engine/src/nemochonk/nc_gguf.hpp
+index 62eb98b52..c7e95f864 100644
+--- a/engine/src/nemochonk/nc_gguf.hpp
++++ b/engine/src/nemochonk/nc_gguf.hpp
+@@ -167,7 +167,8 @@ public:
+         cfg.dsa_norm_eps = 1e-6f;
+         cfg.gdp_num_householder = 3;
+         cfg.gdp_conv_kernel = 4;
+-        cfg.gdp_decay_lower_bound = -20.0f;
++        cfg.has_gdp_decay_lower_bound = false;
++        cfg.gdp_decay_lower_bound = -1e30f;
+ 
+         std::string arch;
+         std::vector<int32_t> ffn_lens, kv_heads_arr, exp_ffn_lens;
+@@ -284,6 +285,9 @@ public:
+                     if (cfg.gdp_n_v_heads > 0) cfg.gdp_v_head_dim = (int)v / cfg.gdp_n_v_heads;
+                 } else if (key == "nemochonk.router_bias_space" && vt == 8) {
+                     std::string s; read_str(s); cfg.router_bias_in_score_space = (s == "score");
++                } else if (key == "nemochonk.ssm.decay_min") {
++                    double v = -20.0; read_scalar_f64(vt, v);
++                    cfg.gdp_decay_lower_bound = (float)v; cfg.has_gdp_decay_lower_bound = true;
+                 } else if (key == "nemochonk.hyper_connection.count") {
+                     int64_t v = 3; read_scalar_i64(vt, v); cfg.num_residuals = (int)v;
+                 } else if (key == "nemochonk.feed_forward_length" && vt == 9) {
+@@ -363,6 +367,7 @@ public:
+         for (int b = 0; b < 256; ++b) {
+             std::string bp = "blk." + std::to_string(b) + ".";
+             if (tensors.find(bp + "attn_norm.weight") == tensors.end()) break;
++            if (tensors.find(bp + "nextn.eh_proj.weight") != tensors.end()) { cfg.has_mtp = true; break; }
+             BlockSpec spec;
+             spec.block_idx = b;
+             if (tensors.find(bp + "ssm_a.weight") != tensors.end()) {
+@@ -384,7 +389,7 @@ public:
+             }
+             cfg.blocks.push_back(spec);
+         }
+-        cfg.has_mtp = (tensors.find("mtp.blk.0.attn_norm.weight") != tensors.end());
++        cfg.has_mtp = cfg.has_mtp || (tensors.find("mtp.blk.0.attn_norm.weight") != tensors.end());
+         return !cfg.blocks.empty();
+     }
+ 
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index 2cdbc47ea..319716c98 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -197,7 +197,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d vram_experts=%d/%d mtp=%d\n",
+                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, opts.max_chunk,
+                 pl.total_vram_experts, pl.total_moe_experts, (int)pl.mtp_loaded);
+-    std::printf("READY %d 2\n", opts.max_ctx);
++    std::printf("READY %d\n", opts.max_ctx);
+     std::fflush(stdout);
+ 
+     std::string line;
+@@ -239,32 +239,36 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+             if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
+             auto t1 = std::chrono::steady_clock::now();
+             double pp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+-            std::printf("PP %zu %.2f\n", ids.size(), pp_ms);
++            std::printf("PP %zu %zu %.1f %.1f\n", ids.size(), ids.size(), pp_ms,
++                        pp_ms > 0.0 ? (double)ids.size() * 1000.0 / pp_ms : 0.0);
+             std::fflush(stdout);
+ 
+             int gen_cnt = 0;
++            bool hit_eos = false, had_err = false;
+             auto tg0 = std::chrono::steady_clock::now();
+             while (gen_cnt < max_new) {
+-                std::printf("TOK %d\n", next_id);
++                std::printf("T %d\n", next_id);
+                 std::fflush(stdout);
+                 gen_cnt++;
+-                if (next_id == TekkenTokenizer::ID_EOS) break;
++                if (next_id == TekkenTokenizer::ID_EOS) { hit_eos = true; break; }
+                 if (gen_cnt >= max_new) break;
+                 if (opts.load_mtp && temp <= 0.0f) {
+                     std::vector<int> step_toks;
+                     if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
+                         std::printf("ERR %s\n", err.c_str());
+                         std::fflush(stdout);
++                        had_err = true;
+                         break;
+                     }
+                     bool stop = false;
+                     for (size_t si = 0; si < step_toks.size(); ++si) {
+                         int tid = step_toks[si];
+                         if (si + 1 < step_toks.size()) {
+-                            std::printf("TOK %d\n", tid);
++                            std::printf("T %d\n", tid);
+                             std::fflush(stdout);
+                             gen_cnt++;
+-                            if (tid == TekkenTokenizer::ID_EOS || gen_cnt >= max_new) { stop = true; break; }
++                            if (tid == TekkenTokenizer::ID_EOS) { hit_eos = true; stop = true; break; }
++                            if (gen_cnt >= max_new) { stop = true; break; }
+                         } else {
+                             next_id = tid;
+                         }
+@@ -275,6 +279,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+                                             temp > 0.0f ? &logits : nullptr, &next_id, err)) {
+                         std::printf("ERR %s\n", err.c_str());
+                         std::fflush(stdout);
++                        had_err = true;
+                         break;
+                     }
+                     if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
+@@ -282,8 +287,12 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+             }
+             auto tg1 = std::chrono::steady_clock::now();
+             double tg_ms = std::chrono::duration<double, std::milli>(tg1 - tg0).count();
+-            std::printf("DONE %d %.2f\n", gen_cnt, tg_ms);
+-            std::fflush(stdout);
++            if (!had_err) {
++                const char* finish = hit_eos ? "stop" : "length";
++                std::printf("DONE %d %zu %.1f %.1f %s 0 0 0 0 0\n",
++                            gen_cnt, ids.size(), pp_ms, tg_ms, finish);
++                std::fflush(stdout);
++            }
+         }
+     }
+     return 0;
+diff --git a/terminal/serve/frontend.py b/terminal/serve/frontend.py
+index 39e872e00..6117662f4 100644
+--- a/terminal/serve/frontend.py
++++ b/terminal/serve/frontend.py
+@@ -63,6 +63,10 @@ class ChatTemplate:
+         env.filters["tojson"] = tojson
+         env.globals["raise_exception"] = raise_exception
+         self.source = Path(path).read_text(encoding="utf-8")
++        self._is_nemochonk = "Mistral tokenizer v15" in self.source or "\"[MODEL_SETTINGS]\"" in self.source
++        if self._is_nemochonk:
++            env.globals.setdefault("bos_token", "<s>")
++            env.globals.setdefault("eos_token", "</s>")
+         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
+         self._is_inkling2 = "<|content_invoke_tool_json|>" in self.source or "tool_declare<|content_xml|>" in self.source
+         from serve import toolformat as _toolformat
+@@ -202,6 +206,9 @@ EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false":
+           "low": "low", "medium": "medium", "high": "xhigh", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
+ 
+ 
++EFFORT_NEMOCHONK = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "false": "low", "no_think": "low",
++                    "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "maximum": "max"}
++
+ EFFORT_HY4_FLASH = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
+               "no_think": None,
+               "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max",
+@@ -215,8 +222,13 @@ def use_family(family: str | None) -> None:
+     """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): Qwen, Hy4-Flash, or Inkling-2-Mini."""
+     global _FAMILY, _OFF_KWARGS
+     _FAMILY = family
+-    _OFF_KWARGS = {"reasoning_effort": "no_think"} if family == "hy4-flash" else {"enable_thinking": False}
++    _OFF_KWARGS = ({"reasoning_effort": "no_think"} if family == "hy4-flash"
++                   else {"reasoning_effort": "low"} if family == "nemochonk"
++                   else {"enable_thinking": False})
+     EFFORT.clear()
++    if family == "nemochonk":
++        EFFORT.update(EFFORT_NEMOCHONK)
++        return
+     if family == "hy4-flash":
+         EFFORT.update(EFFORT_HY4_FLASH)
+         return
+@@ -251,6 +263,11 @@ def effort_kwargs(value) -> dict:
+     if _FAMILY == "qwen4":
+         from serve import qwen4_dialect
+         return qwen4_dialect.effort_kwargs(value)
++    if _FAMILY == "nemochonk":
++        key = str(value).strip().lower()
++        if key not in EFFORT_NEMOCHONK:
++            raise ValueError(f"unknown reasoning effort {value!r}: use low, high or max")
++        return {"reasoning_effort": EFFORT_NEMOCHONK[key]}
+     key = str(value).strip().lower()
+     if key not in EFFORT:
+         raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
+@@ -278,6 +295,8 @@ def thinking_enabled(kwargs: dict) -> bool:
+     if _FAMILY == "qwen4":                                   # the generation prompt ends inside <think> unless thinking is off (serve/qwen4_dialect.py)
+         from serve import qwen4_dialect
+         return qwen4_dialect.thinking_enabled(qwen4_dialect.template_kwargs(kwargs))
++    if _FAMILY == "nemochonk":                               # [THINK] is in-band: the parser starts in content state
++        return False
+     return kwargs.get("enable_thinking") is not False and not (_FAMILY == "hy4-flash" and kwargs.get("reasoning_effort") == "no_think")
+ 
+ 
+diff --git a/terminal/serve/nemochonk_dialect.py b/terminal/serve/nemochonk_dialect.py
+index 21950eafd..d6de7868a 100644
+--- a/terminal/serve/nemochonk_dialect.py
++++ b/terminal/serve/nemochonk_dialect.py
+@@ -12,8 +12,9 @@ from __future__ import annotations
+ import json
+ 
+ THINK_OPEN, THINK_CLOSE = "[THINK]", "[/THINK]"
+-CALLS_TAG, ARGS_TAG = "[CALLS]", "[ARGS]"
+-_TAGS = (THINK_OPEN, THINK_CLOSE, CALLS_TAG)
++CALLS_TAG, ARGS_TAG = "[TOOL_CALLS]", "[ARGS]"
++CALLS_TAGS = ("[TOOL_CALLS]", "[CALLS]")
++_TAGS = (THINK_OPEN, THINK_CLOSE, *CALLS_TAGS)
+ _MAX_TAG = max(len(t) for t in _TAGS)
+ 
+ 
+@@ -53,7 +54,7 @@ def render_v15_prompt(
+                 args = fn.get("arguments", {})
+                 if not isinstance(args, str):
+                     args = json.dumps(args, ensure_ascii=False)
+-                parts.append(f"[CALLS]{name}[ARGS]{args}")
++                parts.append(f"[TOOL_CALLS]{name}[ARGS]{args}")
+             parts.append("</s>")
+         elif role == "tool":
+             parts.append(f"[TOOL_RESULTS]{content}[/TOOL_RESULTS]")
+@@ -146,7 +147,7 @@ class NemochonkDialect:
+                     out.append("<think>")
+                 elif which == THINK_CLOSE:
+                     out.append("</think>")
+-                elif which == CALLS_TAG:
++                elif which in CALLS_TAGS:
+                     self.in_call = True
+                     self.in_args = False
+                     self.call_name = ""
+diff --git a/terminal/serve/nemochonk_kind.py b/terminal/serve/nemochonk_kind.py
+index 472502567..a59cbf3a7 100644
+--- a/terminal/serve/nemochonk_kind.py
++++ b/terminal/serve/nemochonk_kind.py
+@@ -44,3 +44,52 @@ def engine_args(cfg: dict | None) -> list[str]:
+     if "--serve" not in args:
+         args.append("--serve")
+     return args
++
++
++def parse_info(text: str) -> dict:
++    for line in str(text or "").splitlines():
++        if line.startswith("arch=") or " arch=nemochonk " in (" " + line + " "):
++            return dict(p.split("=", 1) for p in line.split() if "=" in p)
++    return {}
++
++
++def engine_args(cfg: dict | None, exe: str | None = None, *, announce: bool = True) -> list[str]:
++    return [str(a) for a in ((cfg or {}).get("args") or [])]
++
++
++def refuse(engine, req: dict) -> None:
++    if getattr(engine, "nemochonk_engine", False) is not True:
++        return
++    from serve.server_parts.core import top_logprobs
++    if top_logprobs(req) is not None:
++        raise ValueError(REFUSED["logprobs"])
++    if not isinstance(req, dict):
++        return
++    v = req.get("logit_bias")
++    if isinstance(v, dict) and v:
++        raise ValueError(REFUSED["logit_bias"])
++    for key in ("repetition_penalty", "frequency_penalty", "presence_penalty"):
++        v = req.get(key)
++        if isinstance(v, (int, float)) and not isinstance(v, bool):
++            bad = (float(v) != 1.0) if key == "repetition_penalty" else (float(v) != 0.0)
++            if bad:
++                raise ValueError(REFUSED[key])
++
++
++def literal_tags(tokenizer) -> list[str]:
++    types = getattr(tokenizer, "token_types", None) or []
++    toks = getattr(tokenizer, "tokens", None) or []
++    return [toks[i] for i, ty in enumerate(types) if ty == 4 and i < len(toks)]
++
++
++def end_ids(tokenizer) -> set[int]:
++    ids = set()
++    for text in END_TEXTS:
++        got = tokenizer.encode(text, parse_special=True)
++        if len(got) == 1:
++            ids.add(int(got[0]))
++    sp = getattr(tokenizer, "special_ids", None) or {}
++    for key in ("eos", "tokenizer.ggml.eos_token_id"):
++        if sp.get(key) is not None:
++            ids.add(int(sp[key]))
++    return ids
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index f5d969c76..01774aebf 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -902,7 +902,7 @@ class StrataEngine:
+         self.log_path = log
+         self.proc, self.pump, self.log = None, None, None
+         self.ended, self.unloaded = True, True
+-        ctx_flag = "--max-context" if "--max-context" in args else "--max-ctx" if "--max-ctx" in args else "--context"
++        ctx_flag = "--max-context" if "--max-context" in args else "--max-ctx" if "--max-ctx" in args else "--ctx" if "--ctx" in args else "--context"
+         self.max_context = int(args[args.index(ctx_flag) + 1]) if ctx_flag in args else 4096
+         self.tail_role_token = inkling_dialect.tail_role_token_of(args)   # the engine's --tail-role-token (-1: none): where its prompt checkpoint sits (_slot_prefix)
+         self.can_stop = False           # the engine honours a STOP line mid-request (READY <ctx> stop)
+@@ -1514,7 +1514,7 @@ class StrataEngine:
+         return f" pen_from={orig_len - 1}"
+ 
+     @staticmethod
+-    def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, ling32: bool = False, split: bool = False, q4s: bool = False) -> str:
++    def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, ling32: bool = False, split: bool = False, q4s: bool = False, nemochonk: bool = False) -> str:
+         if q4s:
+             # Qwen4's standalone engine (serve/qwen4_kind.py, qwen4_family.STRATA_GEN_KEYS): temperature, top_p, top_k (at most 64), min_p, the three penalties and their window, seed.  Never hold=, logprobs=, image=, the 
+             # loop keys or any other: the engine answers `ERR unsupported key` (pen_from is added per continued leg by pen_from_key; thinking= is not needed: the template carries the level)
+@@ -1556,7 +1556,7 @@ class StrataEngine:
+             for p in sampling.get("strata_hy4_images") or []:                  # the pictures of the request: files the engine reads (strata-q4-lite --vision), one key each, in prompt order, ONE <|image_pad|> per picture in the ids
+                 keys += " image=" + ling32_kind.encode_path(p)
+             return keys
+-        if self.nemochonk_engine:
++        if nemochonk:
+             keys = ""
+             t = sampling.get("temperature")
+             if isinstance(t, (int, float)) and float(t) >= 0.0:
+@@ -2334,7 +2334,8 @@ class StrataEngine:
+                                    inkling=getattr(self, "inkling_engine", False),
+                                    ling32=getattr(self, "ling32_engine", False),
+                                    split=getattr(self, "split_engine", False),
+-                                   q4s=getattr(self, "q4s_engine", False))   # (the hold's key goes on per leg: leg_keys below)
++                                   q4s=getattr(self, "q4s_engine", False),
++                                   nemochonk=getattr(self, "nemochonk_engine", False))   # (the hold's key goes on per leg: leg_keys below)
+         # logprobs: only an admission's token can have an LP line here (the slot's "BT" lines carry none), so the
+         # server refuses these requests unless max_tokens is 1.  The lines go to the request itself, through its
+         # cancel Event: several requests read control lines at once, and the engine's lp_lines is one attribute.
+@@ -2979,8 +2980,8 @@ class StrataEngine:
+         self.lp_lines = LPLines(cancel)
+         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
+         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
+-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False), ling32=getattr(self, 'ling32_engine', False), split=getattr(self, 'split_engine', False), q4s=getattr(self, 'q4s_engine', False))} {embeddings}" if embeddings else \
+-            f"GEN {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False), ling32=getattr(self, 'ling32_engine', False), split=getattr(self, 'split_engine', False), q4s=getattr(self, 'q4s_engine', False))}"
++        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False), ling32=getattr(self, 'ling32_engine', False), split=getattr(self, 'split_engine', False), q4s=getattr(self, 'q4s_engine', False), nemochonk=getattr(self, 'nemochonk_engine', False))} {embeddings}" if embeddings else \
++            f"GEN {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False), ling32=getattr(self, 'ling32_engine', False), split=getattr(self, 'split_engine', False), q4s=getattr(self, 'q4s_engine', False), nemochonk=getattr(self, 'nemochonk_engine', False))}"
+         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
+             if embeddings or int(max_new) != 0:
+                 raise ValueError("prefill_only is a text prompt and max_new 0")
+@@ -4035,7 +4036,7 @@ def mtp_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = None) -
+     """The arguments to start again with when an Auto start that picked DFlash2 ends before the engine is ready: the same start with the MTP (or no drafter, when
+     the MTP layer is not on this computer). None when there is nothing to retry: the person named DFlash2 themselves (that start fails with its reason, as it
+     should), the choice was not DFlash2, or the MTP arguments are the same. Builds the arguments without any line or note (engine_args announce=False)."""
+-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg):
++    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg):
+         return None
+     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
+         return None
+@@ -4053,7 +4054,7 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
+     """The arguments to start again with when an Auto start ends before the engine is ready because a card ran out of memory: the same start with no drafter
+     (the draft layer and DFlash2's buffers are the biggest optional part on a card that is short), never the MTP in place of DFlash2.  None when the drafting
+     was not Auto (the person named a drafter: that start fails with the engine's reason), when the first start has no drafter anyway, or when nothing differs."""
+-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg):
++    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg):
+         return None
+     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
+         return None
+@@ -4083,6 +4084,8 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) ->
+         return inkling_kind.engine_args(cfg, exe, announce=announce)
+     if ling32_kind.is_ling32(cfg):               # the Ling-3.2-Air engine takes its own flags (serve/ling32_kind.py)
+         return ling32_kind.engine_args(cfg, exe, announce=announce)
++    if nemochonk_kind.is_nemochonk(cfg):         # the Mistral 5 NemoChonk engine takes its own flags
++        return nemochonk_kind.engine_args(cfg, exe, announce=announce)
+     args = list(cfg["args"])
+     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
+     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
+@@ -4442,7 +4445,7 @@ def pre26_metal_defaults(env: dict, cfg: dict, *, platform_name: str | None = No
+     supports_metal4(), Hy4 compiles with a fallback) and are left alone.  Says why, once per process and macOS version.  Returns the names added."""
+     if (platform_name or sys.platform) != "darwin" or cfg.get("backend") != "metal":
+         return []
+-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg):
++    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg):
+         return []
+     from strata_control import mac_fit
+     ver = mac_fit.macos_version() if version is None else version
+@@ -4624,6 +4627,7 @@ def refuse_for_split(engine, req: dict) -> None:
+     inkling_kind.refuse(engine, req)
+     ling32_kind.refuse(engine, req)
+     qwen4_kind.refuse(engine, req)
++    nemochonk_kind.refuse(engine, req)
+     if not getattr(engine, "split_engine", False):
+         return
+     if top_logprobs(req) is not None:
+@@ -4769,6 +4773,7 @@ class Service:
+         self.inkling = getattr(engine, "inkling_engine", False) is True   # the Inkling-2-Mini engine: its end tokens & channel tags
+         self.ling32 = getattr(engine, "ling32_engine", False) is True    # the Ling-3.2-Air engine: its end tokens, its tagged texts that stay text in a message
+         self.q4s = getattr(engine, "q4s_engine", False) is True          # the standalone strata-q4-lite (Qwen4 .strata builds): reads pictures itself when its INFO line says images=1 (serve/qwen4_kind.py)
++        self.nemochonk = getattr(engine, "nemochonk_engine", False) is True
+         if self.ling32:
+             self.stop_ids |= ling32_kind.end_ids(tokenizer)
+             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + ling32_kind.literal_tags(tokenizer))
+@@ -4780,6 +4785,9 @@ class Service:
+             if isinstance(engine, StrataEngine):
+                 engine._model_eos_ids = self.stop_ids.copy()
+             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + inkling_kind.literal_tags(tokenizer))
++        if self.nemochonk:
++            self.stop_ids |= nemochonk_kind.end_ids(tokenizer)
++            self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + nemochonk_kind.literal_tags(tokenizer))
+         self.family = None                            # the model family: set_family() below (None: the Qwen form)
+         self.parser_cls = parser_for_template(getattr(template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
+         self.think_end = THINK_END
+@@ -4820,6 +4828,10 @@ class Service:
+                 self.stop_ids = {int(eos)}
+         if family == "qwen4":                                 # <|im_end|> 248046 and <|endoftext|> 248044 end a turn (serve/qwen4_dialect.py)
+             self.stop_ids = set(self.stop_ids) | set(qwen4_dialect.EOS_IDS)
++        if family == "nemochonk":
++            import serve.frontend as _f
++            self.parser_cls = _f.NemochonkOutputParser
++            self.stop_ids = set(self.stop_ids) | nemochonk_kind.end_ids(self.tok)
+         import serve.frontend as _frontend
+         _frontend.use_family(family)
+ 
+@@ -5994,6 +6006,8 @@ class Service:
+             return self.template.render(messages, tools=tools, **ling32_dialect.template_kwargs(kwargs))
+         if getattr(self, "family", None) == "qwen4":   # Qwen4-35B-A3B: its own levels (serve/qwen4_dialect.py); the history is at the request's level, no effort-end rewrite
+             return self.template.render(messages, tools=tools, **qwen4_dialect.template_kwargs(kwargs))
++        if getattr(self, "family", None) == "nemochonk":
++            return self.template.render(messages, tools=tools, **kwargs)
+         if self.inkling:                               # Inkling-2-Mini: the request's thinking level reaches the template; level 0 skips the thinking turn at the prompt boundary (#6612, #6620, #6627)
+             tk = inkling_dialect.template_kwargs(kwargs)
+             on = bool(tk["enable_thinking"])
+@@ -10063,7 +10077,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+     if _ds:                                             # DeepSeek: this Strata no longer runs it; stop before the engine starts (retired.py)
+         print(retired.server_line(_ds), flush=True)
+         return 2
+-    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
++    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg) and not nemochonk_kind.is_nemochonk(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
+         cfg = apply_saved_tuning(cfg)
+     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
+     launch_attestation = None
+@@ -10313,6 +10327,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
+         svc.model_arch = cfg.get("arch") or "qwen4exp"
+         svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else "ling32" if svc.ling32 else "hy4-flash" if svc.model_arch == "hy4-flash"
++                       else "nemochonk" if (nemochonk_kind.is_nemochonk(cfg) or getattr(svc.template, "_is_nemochonk", False))
+                        else "qwen4" if (qwen4_kind.is_qwen4(cfg) or getattr(svc.template, "_is_qwen4", False)) else None)
+         if svc.hy4:
+             svc._force_text = hy4_dialect.force_text
+diff --git a/terminal/tools/strata_tokenizer.py b/terminal/tools/strata_tokenizer.py
+index b8c641055..2938acf32 100644
+--- a/terminal/tools/strata_tokenizer.py
++++ b/terminal/tools/strata_tokenizer.py
+@@ -124,6 +124,19 @@ QWEN2_PATTERN = (
+ # Ling-3.2-Air's pre-tokenizer: ONE Split, copied from the model's tokenizer.json (Section 0 of the .strata file).  It is the qwen2 rule spelled with possessive quantifiers
+ # (`?+`, `++`) and a single `[\r\n]` after `\s*`: the same pieces (the possessive forms only forbid a backtrack that could not match anyway).  Checked piece for piece against
+ # the Hugging Face `tokenizers` package (terminal/tools/test_ling32_tokenizer_convert.py).  The tokenizer.json's normalizer is NFC: Tokenizer(normalizer="nfc").
++# Mistral 5 NemoChonk's Tekken v15 pre-tokenizer (`tokenizer.ggml.pre = "tekken-num3"`), transcribed from
++# tekken.json config.pattern (llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3).
++TEKKEN_NUM3_PATTERN = (
++    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
++    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
++    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
++    r"|\p{N}{1,2}"
++    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
++    r"|\s*[\r\n]+"
++    r"|\s+(?!\S)"
++    r"|\s+"
++)
++
+ LING32_PATTERN = (
+     r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+"
+ )
+@@ -164,6 +177,8 @@ def pre_tokenizer_kind(pre) -> str | None:
+         return "qwen2"
+     if p == "ling32":
+         return "ling32"
++    if p == "tekken-num3" or p.startswith("tekken"):
++        return "tekken"
+     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
+         return "deepseek3"
+     if p in O200K_PRES:
+@@ -234,6 +249,9 @@ class Tokenizer:
+         elif pre_tokenizer_kind(pre) == "inkling2":
+             self._re = regex.compile(O200K_PATTERN)
+             self._split = self._re.findall
++        elif pre_tokenizer_kind(pre) == "tekken":
++            self._re = regex.compile(TEKKEN_NUM3_PATTERN)
++            self._split = self._re.findall
+         else:
+             self._re = regex.compile(QWEN35_PATTERN)
+             self._split = self._re.findall
+@@ -288,6 +306,10 @@ class Tokenizer:
+             raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
+         special = {k: int(md[k]) for k in md
+                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
++        for _short in ("bos", "eos", "unk", "padding"):
++            _full = f"tokenizer.ggml.{_short}_token_id"
++            if _full in special:
++                special.setdefault(_short, special[_full])
+         return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
+                    list(md.get("tokenizer.ggml.token_type") or []) or None,
+                    md.get("tokenizer.ggml.pre", "qwen35"), special)
+@@ -631,7 +653,9 @@ def extract(gguf_path, out_dir) -> dict:
+     out = pathlib.Path(out_dir) / "tokenizer"
+     out.mkdir(parents=True, exist_ok=True)
+     tk = Tokenizer.from_gguf(gguf_path)
+-    is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
++    _kind = pre_tokenizer_kind(tk.pre)
++    is_o200k = _kind == "o200k"
++    _pat = TEKKEN_NUM3_PATTERN if _kind == "tekken" else (O200K_PATTERN if is_o200k else QWEN35_PATTERN)
+     cfg = {
+         "model": "gpt2",
+         "pre": tk.pre,
+@@ -642,8 +666,8 @@ def extract(gguf_path, out_dir) -> dict:
+         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
+         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
+         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
+-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
+-        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
++        "pre_pattern": _pat,
++        "pre_pattern_source": "tekken.json config.pattern (tekken-num3)" if _kind == "tekken" else ("o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
+     }
+     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
+     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
+-- 
+2.56.1
+
+
+From 22c66fc182d412c9bafa41136bd2aa21bb077bcd Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 19:10:48 -0500
+Subject: [PATCH 02/11] Add helper task list work split
+
+---
+ HELP-TASKS.md | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/HELP-TASKS.md b/HELP-TASKS.md
+index 109c2b3b5..7acacbc4f 100644
+--- a/HELP-TASKS.md
++++ b/HELP-TASKS.md
+@@ -109,3 +109,20 @@ MODEL=$HOME/data/nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gg
+ curl -s http://127.0.0.1:8082/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"nemochonk-nano-95b","messages":[{"role":"user","content":"What is 17*23?"}],"max_tokens":128,"temperature":0}'
+ ```
++
++## Work split (agreed 2026-12-17)
++
++**Operator (on the box, owns GPU tests / live service):**
++- Task 8 profiling instrumentation first, then Task 1 P100 sm_60 dense/prefill path.
++- Task 3 dual-P100 split/promote/tuning benchmarks and final config.
++- Task 5 engine-side STOP handling + live verification of all patches; live service restarts.
++- Run parity harness (Task 6) and any quant conversion (Task 4) on the P100 box.
++- Phase 2 (after Strata): Scream-P100 port.
++
++**Helper API LLM (code-first, no GPU needed; use a separate worktree/branch off commit `8bd7292a6`):**
++1. **Task 2 — GGUF MTP loader** (`nc_engine.cu`, `nc_gguf.hpp`, `nc_main.cpp`): load `blk.40.*` into `MtpWeights`, enable `--mtp` for GGUF. Deliver patch + list of tensor mappings. Do not touch `nc_kernels.cu`.
++2. **Task 6a — tokenizer export** (`nc_main.cpp` `--export-tokenizer`, `terminal/serve/server.py` `_ensure_shape_tokenizer` nemochonk branch, CPU tests vs `tekken.json`). Do not touch GPU paths.
++3. **Task 5a — server/tool-call tests** (Python only: `terminal/tests/`, `nemochonk_dialect.py`, `frontend.py`): verify `[TOOL_CALLS]` tool calls, reasoning budget/`[THINK]` behavior, reasoning_effort mapping; add MockEngine tests. Leave `nc_main.cpp` STOP to operator.
++4. **Task 4a — offline quant converter** (CPU-side tool using `engine/src/quant/sk_codecs.cpp`): convert MXFP4 experts to S3_K/S2_K or Q3_K/Q2_K GGUF-compatible pack; must not touch live files; write tool + docs; operator runs it.
++
++Coordination: do not restart `strata-nemochonk.service`, do not edit `~/.local/share/strata-nemochonk/`, `~/data/nano/`, or `~/.pi/agent/models.json`. Send diffs/commits against `8bd7292a6`. Files overlapping with operator (Task 1/3/5b) will be merged by operator.
+-- 
+2.56.1
+
+
+From 9ba3da915f3c6fc7b84de52470f04220555e8c52 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 19:29:39 -0500
+Subject: [PATCH 03/11] P100: NC_PROFILE phase timers, FP16 dense weight cache
+ + small scratch, expert route profile, chunk/reserve tuning
+
+---
+ engine/src/nemochonk/nc_engine.cu   | 216 ++++++++++++++++++++++++++--
+ engine/src/nemochonk/nc_kernels.cu  | 132 ++++++++++++++++-
+ engine/src/nemochonk/nc_kernels.cuh |   5 +
+ 3 files changed, 339 insertions(+), 14 deletions(-)
+
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index 1443775fc..a46d6d836 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -82,6 +82,7 @@ struct MoeLayerWeights {
+     __nv_bfloat16* latent_norm = nullptr;
+     NcLinearWeight shared_w1, shared_w2;
+ 
++    int moe_idx = -1;   // row in config/route profile (0..27 for trunk MoE; -1 for MTP)
+     // Variable-size contiguous host RAM arena holding all 512 experts (MXFP4, S4_K, S3_K, or S2_K!)
+     std::unique_ptr<uint8_t[]> host_arena;
+     size_t host_arena_bytes = 0;
+@@ -193,6 +194,10 @@ struct GpuCtx {
+     size_t max_fp8_elems = 0;
+     size_t max_linear_elems = 0;
+     size_t max_linear_io = 0;
++    // NC_PROFILE=1: CUDA events around decode phases (collected in nc_engine.cu)
++    std::vector<cudaEvent_t> prof_beg, prof_end;
++    std::vector<int> prof_cat;
++    int prof_n = 0;
+ 
+     // Pinned host staging ring for truly non-blocking PCIe H2D LRU promotions on copy_stream
+     uint8_t*    h_promo_ring[PROMO_RING] = {};
+@@ -311,6 +316,9 @@ struct GpuCtx {
+         free_host(h_w2_ptrs); free_host(h_s2_ptrs);
+         free_host(h_task_tok); free_host(h_task_wt);
+         free_host(h_groups);
++        for (auto& e : prof_beg) if (e) cudaEventDestroy(e);
++        for (auto& e : prof_end) if (e) cudaEventDestroy(e);
++        prof_beg.clear(); prof_end.clear(); prof_cat.clear(); prof_n = 0;
+         if (cublas) { cublasDestroy(cublas); cublas = nullptr; }
+         if (copy_stream) { cudaStreamDestroy(copy_stream); copy_stream = nullptr; }
+         if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
+@@ -395,6 +403,17 @@ struct PeerCtx {
+     }
+ };
+ 
++static const char* kProfNames[10] = {
++    "emb/xfer", "wide_read", "moe_begin", "mix_gdp", "mix_dsa",
++    "wide_write", "dense", "moe_finish", "output", "other"
++};
++struct NcProfTotals { double sum[10] = {}; long calls = 0; };
++static NcProfTotals g_ncprof;
++static bool nc_prof_env() {
++    static const bool on = [] { const char* e = std::getenv("NC_PROFILE"); return e && *e && std::string(e) != "0"; }();
++    return on;
++}
++
+ struct NcEngine::Impl {
+     SafetensorsDir st;
+     GgufDir gguf;
+@@ -415,6 +434,7 @@ struct NcEngine::Impl {
+     std::vector<bool> p2p_pair; // p2p_pair[gi] = true if GPU gi-1 <-> GPU gi supports peer access
+     bool taps_dumped = false;
+     bool record_gdp_hist = false;
++    std::vector<std::vector<uint32_t>> route_profile;
+     int fp8_linear_count = 0;
+     int sk_expert_count = 0;
+ 
+@@ -482,6 +502,44 @@ struct NcEngine::Impl {
+         return true;
+     }
+ 
++    static inline uint16_t host_f32_to_f16_bits(float f) {
++        uint32_t x = 0; std::memcpy(&x, &f, 4);
++        uint32_t sign = (x >> 16) & 0x8000u;
++        int32_t exp = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
++        uint32_t mant = x & 0x7FFFFFu;
++        if (exp <= 0) {
++            if (exp < -10) return (uint16_t)sign;
++            mant = (mant | 0x800000u) >> (1 - exp);
++            return (uint16_t)(sign | ((mant + 0x1000u) >> 13));
++        }
++        if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
++        return (uint16_t)(sign | ((uint32_t)exp << 10) | ((mant + 0x1000u) >> 13));
++    }
++
++    static bool p100_fp16_dense_on(const GpuCtx& g) {
++        static const bool off = [] { const char* e = std::getenv("NC_P100_BF16"); return e && *e && std::string(e) != "0"; }();
++        return !off && g.sm_version < 75;
++    }
++
++    bool upload_dense_bf16_vec(GpuCtx& g, const std::vector<uint16_t>& buf, size_t elems,
++                               NcLinearWeight& out, std::string& err) {
++        out.bf16 = g.dev_alloc<__nv_bfloat16>(elems, err);
++        if (!out.bf16) return false;
++        if (p100_fp16_dense_on(g)) {
++            std::vector<uint16_t> h(buf.size());
++            for (size_t i = 0; i < buf.size(); ++i) {
++                uint32_t u = (uint32_t)buf[i] << 16;
++                float f = 0.0f; std::memcpy(&f, &u, 4);
++                h[i] = host_f32_to_f16_bits(f);
++            }
++            NC_CUDA_CHECK(cudaMemcpy(out.bf16, h.data(), elems * 2, cudaMemcpyHostToDevice));
++            out.stored_fp16 = true;
++        } else {
++            NC_CUDA_CHECK(cudaMemcpy(out.bf16, buf.data(), elems * 2, cudaMemcpyHostToDevice));
++        }
++        return true;
++    }
++
+     // Unified BF16 OR FP8-E4M3 block-32 linear loader!
+     bool upload_linear(GpuCtx& g, const std::string& weight_name, int N, int K, NcLinearWeight& out, std::string& err) {
+         out = NcLinearWeight{};
+@@ -491,14 +549,20 @@ struct NcEngine::Impl {
+         g.max_linear_io    = std::max(g.max_linear_io, (size_t)(N + K));
+         if (is_gguf) {
+             out.is_fp8 = false;
+-            return upload_bf16(g, weight_name, (size_t)N * K, out.bf16, err);
++            if (!p100_fp16_dense_on(g)) return upload_bf16(g, weight_name, (size_t)N * K, out.bf16, err);
++            std::vector<uint16_t> buf((size_t)N * (size_t)K);
++            if (!gguf.read_bf16(weight_name, buf.data(), (size_t)N * (size_t)K, err)) return false;
++            return upload_dense_bf16_vec(g, buf, (size_t)N * (size_t)K, out, err);
+         }
+         const TensorLoc* loc = st.find(weight_name);
+         if (!loc) { err = "missing linear weight: " + weight_name; return false; }
+ 
+         if (loc->dtype == "BF16") {
+             out.is_fp8 = false;
+-            return upload_bf16(g, weight_name, (size_t)N * K, out.bf16, err);
++            if (!p100_fp16_dense_on(g)) return upload_bf16(g, weight_name, (size_t)N * K, out.bf16, err);
++            std::vector<uint16_t> buf((size_t)N * (size_t)K);
++            if (!st.read_bf16(weight_name, buf.data(), (size_t)N * (size_t)K, err)) return false;
++            return upload_dense_bf16_vec(g, buf, (size_t)N * (size_t)K, out, err);
+         } else if (loc->dtype == "F8_E4M3" || loc->dtype == "U8") {
+             out.is_fp8 = true;
+             fp8_linear_count++;
+@@ -569,9 +633,7 @@ struct NcEngine::Impl {
+                 if (!gguf.read_bf16(it.first, buf.data() + row_off * (size_t)K, elems, err)) return false;
+                 row_off += (size_t)it.second;
+             }
+-            out.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)K, err);
+-            if (!out.bf16) return false;
+-            NC_CUDA_CHECK(cudaMemcpy(out.bf16, buf.data(), (size_t)total_N * (size_t)K * 2, cudaMemcpyHostToDevice));
++            if (!upload_dense_bf16_vec(g, buf, (size_t)total_N * (size_t)K, out, err)) return false;
+             stacked = true;
+             return true;
+         }
+@@ -605,9 +667,7 @@ struct NcEngine::Impl {
+                 if (!st.read_bf16(it.first, buf.data() + row_off * (size_t)K, elems, err)) return false;
+                 row_off += (size_t)it.second;
+             }
+-            out.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)K, err);
+-            if (!out.bf16) return false;
+-            NC_CUDA_CHECK(cudaMemcpy(out.bf16, buf.data(), (size_t)total_N * (size_t)K * 2, cudaMemcpyHostToDevice));
++            if (!upload_dense_bf16_vec(g, buf, (size_t)total_N * (size_t)K, out, err)) return false;
+             stacked = true;
+             return true;
+         } else {
+@@ -823,6 +883,14 @@ struct NcEngine::Impl {
+         for (int e = 0; e < E; ++e) {
+             if (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) mxfp4_ids.push_back(e);
+         }
++        if (m.moe_idx >= 0 && (size_t)m.moe_idx < route_profile.size()) {
++            const auto& prof = route_profile[(size_t)m.moe_idx];
++            if ((int)prof.size() == E) {
++                std::stable_sort(mxfp4_ids.begin(), mxfp4_ids.end(), [&](int a, int b) {
++                    return prof[(size_t)a] > prof[(size_t)b];
++                });
++            }
++        }
+ 
+         m.vram_slots = std::min(slots, (int)mxfp4_ids.size());
+         m.slot_to_expert.assign((size_t)m.vram_slots, -1);
+@@ -1268,6 +1336,7 @@ struct NcEngine::Impl {
+                     int e = g.h_topk_ids[t * K + k];
+                     float wt = g.h_topk_wts[t * K + k];
+                     stats.total_expert_lookups++;
++                    m.expert_hits[(size_t)e]++;
+                     int slot = m.expert_to_slot[(size_t)e];
+                     int pslot = (slot < 0 && peer.active() && !m.peer_expert_to_slot.empty()) ? m.peer_expert_to_slot[(size_t)e] : -1;
+                     if (slot >= 0) {
+@@ -1571,6 +1640,24 @@ NcEngine::~NcEngine() { unload(); }
+ 
+ void NcEngine::unload() {
+     if (!impl_) return;
++    if (const char* rd = std::getenv("NC_ROUTE_DUMP")) {
++        if (*rd && !impl_->blocks.empty() && cfg_.num_moe_layers > 0) {
++            std::ofstream f(rd);
++            if (f) {
++                f << cfg_.num_moe_layers << " " << cfg_.num_experts << "\n";
++                std::vector<std::vector<uint64_t>> rows((size_t)cfg_.num_moe_layers, std::vector<uint64_t>((size_t)cfg_.num_experts, 0));
++                for (const auto& bw : impl_->blocks) {
++                    if (bw.spec.ffn != FfnKind::MOE) continue;
++                    int mi = bw.spec.moe_idx;
++                    if (mi >= 0 && mi < cfg_.num_moe_layers && bw.moe.expert_hits.size() == (size_t)cfg_.num_experts)
++                        for (int e = 0; e < cfg_.num_experts; ++e) rows[(size_t)mi][(size_t)e] = bw.moe.expert_hits[(size_t)e];
++                }
++                for (int l = 0; l < cfg_.num_moe_layers; ++l) {
++                    for (int e = 0; e < cfg_.num_experts; ++e) f << rows[(size_t)l][(size_t)e] << (e + 1 == cfg_.num_experts ? '\n' : ' ');
++                }
++            }
++        }
++    }
+     for (auto& bw : impl_->blocks) {
+         if (bw.moe.promo_ev) {
+             cudaSetDevice(impl_->gpus[(size_t)bw.gpu_slot].dev_id);
+@@ -1612,6 +1699,19 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+         if (!impl_->st.open(opts.model_dir, err)) return false;
+     }
+ 
++    impl_->route_profile.clear();
++    if (const char* rp = std::getenv("NC_ROUTE_FILE")) {
++        if (*rp) {
++            std::ifstream f(rp);
++            int nm = 0, ne = 0;
++            if (f >> nm >> ne && nm > 0 && ne > 0) {
++                impl_->route_profile.assign((size_t)nm, std::vector<uint32_t>((size_t)ne, 0));
++                for (int l = 0; l < nm; ++l)
++                    for (int e = 0; e < ne; ++e) { uint64_t v = 0; f >> v; impl_->route_profile[(size_t)l][(size_t)e] = (uint32_t)std::min<uint64_t>(v, 0xFFFFFFFFull); }
++                if (!opts.quiet) std::fprintf(stderr, "[nc] Expert route profile: %s (%d MoE layers x %d experts)\n", rp, nm, ne);
++            }
++        }
++    }
+     impl_->eb.w1_packed = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 2);
+     impl_->eb.w1_scale  = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 32);
+     impl_->eb.w2_packed = (size_t)cfg_.expert_latent_dim * (size_t)(cfg_.expert_hidden_dim / 2);
+@@ -1915,9 +2015,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                     bw.gdp.w_fused_in.is_fp8 = false;
+                     g.max_linear_elems = std::max(g.max_linear_elems, (size_t)total_N * (size_t)H);
+                     g.max_linear_io    = std::max(g.max_linear_io, (size_t)(total_N + H));
+-                    bw.gdp.w_fused_in.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)H, err);
+-                    if (!bw.gdp.w_fused_in.bf16) return false;
+-                    NC_CUDA_CHECK(cudaMemcpy(bw.gdp.w_fused_in.bf16, buf.data(), (size_t)total_N * (size_t)H * 2, cudaMemcpyHostToDevice));
++                    if (!impl_->upload_dense_bf16_vec(g, buf, (size_t)total_N * (size_t)H, bw.gdp.w_fused_in, err)) return false;
+                     bw.gdp.has_fused_in = true;
+                 }
+                 const size_t dq4 = (size_t)cfg_.gdp_q_dim() * 4;
+@@ -1977,6 +2075,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+             } else if (spec.ffn == FfnKind::MOE) {
+                 if (!impl_->upload_bf16(g, bp + ".ffn_norm.weight", H, bw.ffn_norm, err)) return false;
+                 if (!impl_->load_wide_conn_gguf(g, bp, "ffn", cfg_.wide_max_forget, bw.ffn_conn, err)) return false;
++                bw.moe.moe_idx = spec.moe_idx;
+                 if (!impl_->load_moe_dense_only(g, bp, cfg_, true, bw.moe, err)) return false;
+             }
+         } else {
+@@ -2041,6 +2140,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                 std::string fpref = "layers." + std::to_string(spec.ffn_sublayer);
+                 if (!impl_->upload_bf16(g, fpref + ".ffn_norm.weight", H, bw.ffn_norm, err)) return false;
+                 if (!impl_->load_wide_conn(g, fpref + ".ffn_connection", bw.ffn_conn, err)) return false;
++                bw.moe.moe_idx = spec.moe_idx;
+                 if (!impl_->load_moe_dense_only(g, fpref, cfg_, true, bw.moe, err)) return false;
+             }
+         }
+@@ -2102,7 +2202,13 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+         size_t need = 0;
+         if (!g.has_bf16_tc) {
+-            need = g.max_linear_elems + (size_t)Tmax * g.max_linear_io;
++            static const bool force_bf16 = [] { const char* e = std::getenv("NC_P100_BF16"); return e && *e && std::string(e) != "0"; }();
++            const bool p100_fp16w = (g.sm_version < 75) && !force_bf16 && g.max_fp8_elems == 0;
++            if (p100_fp16w) {
++                need = std::max<size_t>((size_t)32 * 1024 * 1024, (size_t)Tmax * 32768u + 4u * 1024u * 1024u);
++            } else {
++                need = std::max(g.max_fp8_elems, g.max_linear_elems) + (size_t)Tmax * g.max_linear_io;
++            }
+         } else if (g.max_fp8_elems > 0) {
+             need = g.max_fp8_elems;
+         }
+@@ -2232,6 +2338,21 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+     placement_.total_moe_experts = total_moe_exp;
+     placement_.expert_ram_gib = (double)total_ram_bytes / (1024.0 * 1024.0 * 1024.0);
+ 
++    if (nc_prof_env()) {
++        for (int gi = 0; gi < n_gpus; ++gi) {
++            auto& g = impl_->gpus[(size_t)gi];
++            cudaSetDevice(g.dev_id);
++            int nb = placement_.block_end[(size_t)gi] - placement_.block_start[(size_t)gi];
++            int cap = nb * 10 + 64;
++            g.prof_beg.reserve(cap); g.prof_end.reserve(cap); g.prof_cat.reserve(cap);
++            for (int i = 0; i < cap; ++i) {
++                cudaEvent_t a = nullptr, b = nullptr;
++                NC_CUDA_CHECK(cudaEventCreate(&a));
++                NC_CUDA_CHECK(cudaEventCreate(&b));
++                g.prof_beg.push_back(a); g.prof_end.push_back(b); g.prof_cat.push_back(-1);
++            }
++        }
++    }
+     impl_->cpu_pool = std::make_unique<CpuMxfp4Pool>(opts.cpu_threads);
+     reset_state();
+ 
+@@ -2307,6 +2428,23 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+         const int H = cfg_.dim;
+         const int R = cfg_.num_residuals;
+         const int n_gpus = (int)impl_->gpus.size();
++        const bool prof = nc_prof_env() && T <= 4 && done == 0;
++        for (int gi = 0; gi < n_gpus; ++gi) {
++            if (prof) impl_->gpus[(size_t)gi].prof_n = 0;
++        }
++        auto pb = [&](GpuCtx& g, int cat) {
++            if (!prof) return;
++            int pi = g.prof_n++;
++            if (pi < (int) g.prof_beg.size()) {
++                g.prof_cat[(size_t)pi] = cat;
++                cudaEventRecord(g.prof_beg[(size_t)pi], g.stream);
++            }
++        };
++        auto pe = [&](GpuCtx& g) {
++            if (!prof) return;
++            int pi = g.prof_n - 1;
++            if (pi >= 0 && pi < (int) g.prof_end.size()) cudaEventRecord(g.prof_end[(size_t)pi], g.stream);
++        };
+ 
+         for (int t = 0; t < chunk; ++t) {
+             int tid = token_ids[done + t];
+@@ -2317,9 +2455,11 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+         }
+         auto& g0 = impl_->gpus[0];
+         NC_CUDA_CHECK(cudaSetDevice(g0.dev_id));
++        pb(g0, 0);
+         NC_CUDA_CHECK(cudaMemcpyAsync(g0.d_emb_in, impl_->h_emb_stage,
+                                       (size_t)chunk * H * 2, cudaMemcpyHostToDevice, g0.stream));
+         nc_embed_to_wide_streams(g0.d_emb_in, g0.d_streams, chunk, H, R, g0.stream);
++        pe(g0);
+         {
+             cudaError_t ke = cudaGetLastError();
+             if (ke == cudaErrorNoKernelImageForDevice) {
+@@ -2367,17 +2507,24 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+                 Impl::MoeDispatchPlan moe_plan;
+ 
+                 if (spec.ffn == FfnKind::MOE) {
++                    pb(g, 1);
+                     nc_wide_read_rmsnorm(g.d_streams, bw.moe.d_shortcut_read_logit,
+                                          bw.moe.shortcut_pre_norm, g.d_shortcut,
+                                          chunk, H, R, cfg_.norm_eps, g.stream);
++                    pe(g);
++                    pb(g, 2);
+                     impl_->begin_moe_routed(g, bw.moe, cfg_, g.d_shortcut, chunk,
+                                             opts_.shortcut_overlap, opts_.promote_thresh,
+                                             stats_, moe_plan);
++                    pe(g);
+                 }
+ 
++                pb(g, 1);
+                 nc_wide_read_rmsnorm(g.d_streams, bw.attn_conn.d_read_logit,
+                                      bw.attn_norm, g.d_normed,
+                                      chunk, H, R, cfg_.norm_eps, g.stream);
++                pe(g);
++                pb(g, spec.mixer == MixerKind::GDP ? 3 : 4);
+                 if (spec.mixer == MixerKind::GDP) {
+                     impl_->run_gdp_mixer(g, bw.gdp, impl_->gdp_states[(size_t)spec.gdp_idx],
+                                          cfg_, g.d_normed, g.d_mixer_out, chunk);
+@@ -2385,31 +2532,46 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+                     impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
+                                          cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk);
+                 }
++                pe(g);
+ 
++                pb(g, 5);
+                 nc_wide_write(g.d_streams, g.d_mixer_out, nullptr,
+                               bw.attn_conn.d_write_logit, bw.attn_conn.d_ret_logit,
+                               cfg_.wide_max_forget, chunk, H, R, g.stream);
++                pe(g);
+ 
+                 if (spec.ffn == FfnKind::DENSE) {
++                    pb(g, 1);
+                     nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
+                                          bw.ffn_norm, g.d_ffn_in,
+                                          chunk, H, R, cfg_.norm_eps, g.stream);
++                    pe(g);
++                    pb(g, 6);
+                     nc_linear(g.cublas, g.d_ffn_in, bw.dense.w1, g.d_dense_inter, chunk, g.d_fp8_deq, g.stream);
+                     nc_clamped_relu2_inplace(g.d_dense_inter, (int64_t)chunk * cfg_.hidden_dim, cfg_.clamp_scale, g.stream);
+                     nc_linear(g.cublas, g.d_dense_inter, bw.dense.w2, g.d_ffn_out, chunk, g.d_fp8_deq, g.stream);
++                    pe(g);
++                    pb(g, 5);
+                     nc_wide_write(g.d_streams, g.d_ffn_out, nullptr,
+                                   bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
+                                   cfg_.wide_max_forget, chunk, H, R, g.stream);
++                    pe(g);
+                 } else if (spec.ffn == FfnKind::MOE) {
++                    pb(g, 1);
+                     nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
+                                          bw.ffn_norm, g.d_ffn_in,
+                                          chunk, H, R, cfg_.norm_eps, g.stream);
++                    pe(g);
++                    pb(g, 7);
+                     impl_->finish_moe_routed(g, bw.moe, cfg_, g.d_ffn_in,
+                                              g.d_shared_out, g.d_routed_out,
+                                              chunk, opts_.shortcut_overlap, stats_, moe_plan);
++                    pe(g);
++                    pb(g, 5);
+                     nc_wide_write(g.d_streams, g.d_routed_out, g.d_shared_out,
+                                   bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
+                                   cfg_.wide_max_forget, chunk, H, R, g.stream);
++                    pe(g);
+                 }
+ 
+                 if (do_dump && done == 0 && (b <= 5 || b == cfg_.num_blocks() - 1)) {
+@@ -2455,7 +2617,9 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+             }
+ 
+             if (need_full_logits || out_greedy_id != nullptr) {
++                pb(gl, 8);
+                 nc_linear_f32(gl.cublas, last_h, gl.output_w, gl.d_logits, 1, gl.d_fp8_deq, gl.stream);
++                pe(gl);
+             }
+ 
+             if (need_full_logits && out_last_logits) {
+@@ -2480,6 +2644,34 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
+                 NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+             }
+         }
++        if (prof) {
++            for (int gi = 0; gi < n_gpus; ++gi) {
++                auto& g = impl_->gpus[(size_t)gi];
++                cudaSetDevice(g.dev_id);
++                NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
++                for (int pi = 0; pi < g.prof_n && pi < (int) g.prof_beg.size(); ++pi) {
++                    float ms = 0.0f;
++                    if (cudaEventElapsedTime(&ms, g.prof_beg[(size_t)pi], g.prof_end[(size_t)pi]) == cudaSuccess) {
++                        int cat = g.prof_cat[(size_t)pi];
++                        if (cat >= 0 && cat < 10) g_ncprof.sum[cat] += (double)ms;
++                    }
++                }
++                g.prof_n = 0;
++            }
++            g_ncprof.calls++;
++            if (g_ncprof.calls % 16 == 0) {
++                double tot = 0.0;
++                for (int c = 0; c < 10; ++c) tot += g_ncprof.sum[c];
++                std::fprintf(stderr, "[nc prof] %ld decode calls, avg ms/call: total=%.2f",
++                             g_ncprof.calls, tot / g_ncprof.calls);
++                for (int c = 0; c < 10; ++c) {
++                    if (g_ncprof.sum[c] > 0.0)
++                        std::fprintf(stderr, " | %s=%.2f", kProfNames[c], g_ncprof.sum[c] / g_ncprof.calls);
++                }
++                std::fprintf(stderr, "\n");
++                std::fflush(stderr);
++            }
++        }
+     }
+     return true;
+ }
+diff --git a/engine/src/nemochonk/nc_kernels.cu b/engine/src/nemochonk/nc_kernels.cu
+index b3af505fa..021ebc74b 100644
+--- a/engine/src/nemochonk/nc_kernels.cu
++++ b/engine/src/nemochonk/nc_kernels.cu
+@@ -945,12 +945,136 @@ __global__ void k_fp8_block32_dequant_f16(const uint8_t* __restrict__ W_fp8,
+     W_f16[idx] = __float2half(v);
+ }
+ 
++// ---- P100 sm_60: weights stored as FP16 once at load (same 2 bytes, no per-prefill W conversion) ----
++template <typename OutT>
++__global__ void k_f16w_gemv_m1(const __nv_bfloat16* __restrict__ A,
++                               const __half* __restrict__ W,
++                               OutT* __restrict__ C, int N, int K) {
++    const int warp_in_blk = threadIdx.x >> 5;
++    const int lane        = threadIdx.x & 31;
++    const int row         = blockIdx.x * 4 + warp_in_blk;
++    if (row >= N) return;
++    const int K8 = K >> 3;
++    const uint4* w_row = reinterpret_cast<const uint4*>(W + (int64_t)row * K);
++    const uint4* a_row = reinterpret_cast<const uint4*>(A);
++    float acc = 0.0f;
++    for (int j = lane; j < K8; j += 32) {
++        uint4 wv = __ldg(w_row + j);
++        uint4 av = __ldg(a_row + j);
++        float2 w0 = __half22float2(*reinterpret_cast<const __half2*>(&wv.x));
++        float2 w1 = __half22float2(*reinterpret_cast<const __half2*>(&wv.y));
++        float2 w2 = __half22float2(*reinterpret_cast<const __half2*>(&wv.z));
++        float2 w3 = __half22float2(*reinterpret_cast<const __half2*>(&wv.w));
++        float2 a0 = nc_bf162_to_f32x2_dev(av.x), a1 = nc_bf162_to_f32x2_dev(av.y);
++        float2 a2 = nc_bf162_to_f32x2_dev(av.z), a3 = nc_bf162_to_f32x2_dev(av.w);
++        acc = fmaf(w0.x, a0.x, fmaf(w0.y, a0.y,
++              fmaf(w1.x, a1.x, fmaf(w1.y, a1.y,
++              fmaf(w2.x, a2.x, fmaf(w2.y, a2.y,
++              fmaf(w3.x, a3.x, fmaf(w3.y, a3.y, acc))))))));
++    }
++    float s = warp_reduce_sum(acc);
++    if (lane == 0) {
++        if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[row] = nc_f32_to_bf16_dev(s);
++        else C[row] = s;
++    }
++}
++
++template <typename OutT>
++__global__ void k_f16w_gemv_vec(const __nv_bfloat16* __restrict__ A,
++                                const __half* __restrict__ W,
++                                OutT* __restrict__ C, int M, int N, int K) {
++    const int warp_in_blk = threadIdx.x >> 5;
++    const int lane        = threadIdx.x & 31;
++    const int row         = blockIdx.x * 4 + warp_in_blk;
++    if (row >= N) return;
++    const int K8 = K >> 3;
++    const uint4* w_row = reinterpret_cast<const uint4*>(W + (int64_t)row * K);
++    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    for (int j = lane; j < K8; j += 32) {
++        uint4 wv = __ldg(w_row + j);
++        float2 w0 = __half22float2(*reinterpret_cast<const __half2*>(&wv.x));
++        float2 w1 = __half22float2(*reinterpret_cast<const __half2*>(&wv.y));
++        float2 w2 = __half22float2(*reinterpret_cast<const __half2*>(&wv.z));
++        float2 w3 = __half22float2(*reinterpret_cast<const __half2*>(&wv.w));
++        #pragma unroll
++        for (int m = 0; m < 4; ++m) {
++            if (m >= M) break;
++            const uint4 av = __ldg(reinterpret_cast<const uint4*>(A + (int64_t)m * K) + j);
++            float2 a0 = nc_bf162_to_f32x2_dev(av.x), a1 = nc_bf162_to_f32x2_dev(av.y);
++            float2 a2 = nc_bf162_to_f32x2_dev(av.z), a3 = nc_bf162_to_f32x2_dev(av.w);
++            acc[m] = fmaf(w0.x, a0.x, fmaf(w0.y, a0.y,
++                     fmaf(w1.x, a1.x, fmaf(w1.y, a1.y,
++                     fmaf(w2.x, a2.x, fmaf(w2.y, a2.y,
++                     fmaf(w3.x, a3.x, fmaf(w3.y, a3.y, acc[m]))))))));
++        }
++    }
++    #pragma unroll
++    for (int m = 0; m < 4; ++m) {
++        if (m >= M) break;
++        float s = warp_reduce_sum(acc[m]);
++        if (lane == 0) {
++            if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[(int64_t)m * N + row] = nc_f32_to_bf16_dev(s);
++            else C[(int64_t)m * N + row] = s;
++        }
++    }
++}
++
++void nc_fp16w_linear(cublasHandle_t handle,
++                     const __nv_bfloat16* A, const __half* W,
++                     __nv_bfloat16* C, int M, int N, int K, cudaStream_t stream,
++                     __nv_bfloat16* scratch) {
++    if (M == 1 && (K & 7) == 0) {
++        k_f16w_gemv_m1<__nv_bfloat16><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, N, K);
++        return;
++    }
++    if (M <= 4 && (K & 7) == 0) {
++        k_f16w_gemv_vec<__nv_bfloat16><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, M, N, K);
++        return;
++    }
++    __half* a_f16 = reinterpret_cast<__half*>(scratch);
++    __half* c_f16 = a_f16 + (int64_t)M * K;
++    int64_t na = (int64_t)M * K, nc = (int64_t)M * N;
++    k_bf16_to_f16<<<(int)((na + 255) / 256), 256, 0, stream>>>(A, a_f16, na);
++    cublasSetStream(handle, stream);
++    const float alpha = 1.0f, beta = 0.0f;
++    cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
++                 W, CUDA_R_16F, K, a_f16, CUDA_R_16F, K, &beta,
++                 c_f16, CUDA_R_16F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
++    k_f16_to_bf16<<<(int)((nc + 255) / 256), 256, 0, stream>>>(c_f16, C, nc);
++}
++
++void nc_fp16w_linear_f32(cublasHandle_t handle,
++                         const __nv_bfloat16* A, const __half* W,
++                         float* C, int M, int N, int K, cudaStream_t stream,
++                         __nv_bfloat16* scratch) {
++    if (M == 1 && (K & 7) == 0) {
++        k_f16w_gemv_m1<float><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, N, K);
++        return;
++    }
++    if (M <= 4 && (K & 7) == 0) {
++        k_f16w_gemv_vec<float><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, M, N, K);
++        return;
++    }
++    __half* a_f16 = reinterpret_cast<__half*>(scratch);
++    int64_t na = (int64_t)M * K;
++    k_bf16_to_f16<<<(int)((na + 255) / 256), 256, 0, stream>>>(A, a_f16, na);
++    cublasSetStream(handle, stream);
++    const float alpha = 1.0f, beta = 0.0f;
++    cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
++                 W, CUDA_R_16F, K, a_f16, CUDA_R_16F, K, &beta,
++                 C, CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
++}
++
+ void nc_linear(cublasHandle_t handle,
+                const __nv_bfloat16* A, const NcLinearWeight& W,
+                __nv_bfloat16* C, int M,
+                __nv_bfloat16* scratch, cudaStream_t stream) {
+     if (!W.is_fp8) {
+-        nc_bf16_linear(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
++        if (W.stored_fp16) {
++            nc_fp16w_linear(handle, A, reinterpret_cast<const __half*>(W.bf16), C, M, W.N, W.K, stream, scratch);
++        } else {
++            nc_bf16_linear(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
++        }
+         return;
+     }
+     if (M == 1 && (W.K & 15) == 0) {
+@@ -986,7 +1110,11 @@ void nc_linear_f32(cublasHandle_t handle,
+                    float* C, int M,
+                    __nv_bfloat16* scratch, cudaStream_t stream) {
+     if (!W.is_fp8) {
+-        nc_bf16_linear_f32(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
++        if (W.stored_fp16) {
++            nc_fp16w_linear_f32(handle, A, reinterpret_cast<const __half*>(W.bf16), C, M, W.N, W.K, stream, scratch);
++        } else {
++            nc_bf16_linear_f32(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
++        }
+         return;
+     }
+     if (M == 1 && (W.K & 15) == 0) {
+diff --git a/engine/src/nemochonk/nc_kernels.cuh b/engine/src/nemochonk/nc_kernels.cuh
+index 0d75fde6f..f61ffaa33 100644
+--- a/engine/src/nemochonk/nc_kernels.cuh
++++ b/engine/src/nemochonk/nc_kernels.cuh
+@@ -87,6 +87,7 @@ struct NcLinearWeight {
+     int            N    = 0;
+     int            K    = 0;
+     bool           is_fp8 = false;
++    bool           stored_fp16 = false; // sm_60: bf16 buffer actually holds IEEE fp16 bits (range-safe weights)
+ };
+ 
+ // Dispatch BF16 or FP8-E4M3 block-32 linear (scratch needed when (is_fp8 || sm_75) && M>4)
+@@ -99,6 +100,10 @@ void nc_linear_f32(cublasHandle_t handle,
+                    const __nv_bfloat16* A, const NcLinearWeight& W,
+                    float* C, int M,
+                    __nv_bfloat16* scratch, cudaStream_t stream);
++void nc_fp16w_linear(cublasHandle_t handle, const __nv_bfloat16* A, const __half* W,
++                     __nv_bfloat16* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
++void nc_fp16w_linear_f32(cublasHandle_t handle, const __nv_bfloat16* A, const __half* W,
++                         float* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
+ 
+ // ---- GDP (Gated Delta Product, num_householder=3, conv_k=4, mamba2 output gate) ----
+ void nc_gdp_conv1d_silu(const __nv_bfloat16* in, __nv_bfloat16* out,
+-- 
+2.56.1
+
+
+From e744eca6568ccedcb2e6e88caf9715c17c864b48 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 19:31:24 -0500
+Subject: [PATCH 04/11] serve: asynchronous stdin reader + STOP cancel (READY
+ stop, DONE cancel)
+
+---
+ engine/src/nemochonk/nc_main.cpp | 62 +++++++++++++++++++++++++++++---
+ 1 file changed, 58 insertions(+), 4 deletions(-)
+
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index 319716c98..12dffd2d8 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -6,6 +6,10 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++#include <thread>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -197,13 +201,60 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d vram_experts=%d/%d mtp=%d\n",
+                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, opts.max_chunk,
+                 pl.total_vram_experts, pl.total_moe_experts, (int)pl.mtp_loaded);
+-    std::printf("READY %d\n", opts.max_ctx);
++    std::printf("READY %d stop\n", opts.max_ctx);
+     std::fflush(stdout);
+ 
++    std::mutex qm;
++    std::condition_variable qcv;
++    std::deque<std::string> cmdq;
++    bool eof = false;
++    std::thread reader([&]() {
++        std::string l;
++        while (std::getline(std::cin, l)) {
++            {
++                std::lock_guard<std::mutex> lk(qm);
++                cmdq.push_back(l);
++            }
++            qcv.notify_one();
++        }
++        {
++            std::lock_guard<std::mutex> lk(qm);
++            eof = true;
++        }
++        qcv.notify_one();
++    });
++    auto pop_cmd = [&](std::string& out) -> bool {
++        std::unique_lock<std::mutex> lk(qm);
++        qcv.wait(lk, [&]() { return !cmdq.empty() || eof; });
++        if (cmdq.empty()) return false;
++        out = cmdq.front();
++        cmdq.pop_front();
++        return true;
++    };
++    auto take_stop = [&]() -> bool {
++        std::lock_guard<std::mutex> lk(qm);
++        if (!cmdq.empty() && (cmdq.front() == "STOP" || cmdq.front() == "stop")) {
++            cmdq.pop_front();
++            return true;
++        }
++        return false;
++    };
++    auto take_quit = [&]() -> bool {
++        std::lock_guard<std::mutex> lk(qm);
++        if (!cmdq.empty() && (cmdq.front() == "QUIT" || cmdq.front() == "EXIT")) {
++            cmdq.pop_front();
++            return true;
++        }
++        return false;
++    };
++
+     std::string line;
+-    while (std::getline(std::cin, line)) {
++    bool quitting = false;
++    while (!quitting) {
++        if (!pop_cmd(line)) break;
+         if (line.empty()) continue;
+         if (line == "QUIT" || line == "EXIT") break;
++        if (line == "STOP" || line == "stop") continue;
+         if (line.rfind("GEN ", 0) == 0) {
+             std::istringstream iss(line.substr(4));
+             int max_new = 128;
+@@ -244,9 +295,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+             std::fflush(stdout);
+ 
+             int gen_cnt = 0;
+-            bool hit_eos = false, had_err = false;
++            bool hit_eos = false, had_err = false, cancelled = false;
+             auto tg0 = std::chrono::steady_clock::now();
+             while (gen_cnt < max_new) {
++                if (take_stop()) { cancelled = true; break; }
++                if (take_quit()) { cancelled = true; quitting = true; break; }
+                 std::printf("T %d\n", next_id);
+                 std::fflush(stdout);
+                 gen_cnt++;
+@@ -288,13 +341,14 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+             auto tg1 = std::chrono::steady_clock::now();
+             double tg_ms = std::chrono::duration<double, std::milli>(tg1 - tg0).count();
+             if (!had_err) {
+-                const char* finish = hit_eos ? "stop" : "length";
++                const char* finish = cancelled ? "cancel" : (hit_eos ? "stop" : "length");
+                 std::printf("DONE %d %zu %.1f %.1f %s 0 0 0 0 0\n",
+                             gen_cnt, ids.size(), pp_ms, tg_ms, finish);
+                 std::fflush(stdout);
+             }
+         }
+     }
++    if (reader.joinable()) reader.detach();
+     return 0;
+ }
+ 
+-- 
+2.56.1
+
+
+From b47f5b524a2df5d603f41f68bc958c156cacd3fd Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 20:19:08 -0500
+Subject: [PATCH 05/11] nemochonk: load the MTP draft head from GGUF (blk.N
+ nextn block)
+
+Detect the MTP block in a GGUF (blk.40.nextn.eh_proj.weight for the Nano),
+map its tensors onto MtpWeights (nextn.enorm/hnorm/shared_head_norm,
+nextn.eh_proj [2H,H], attn_*/indexer.*, ffn_*, ffn_{up,down}_exps) and
+enable --mtp for the GGUF path.  Auto-detect the draft MoE flavour
+(is_moe / shortcut) from the block's own tensors.
+
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ engine/src/nemochonk/nc_config.hpp |  5 +++
+ engine/src/nemochonk/nc_engine.cu  | 54 +++++++++++++++++++++++++-----
+ engine/src/nemochonk/nc_gguf.hpp   | 23 +++++++++++--
+ engine/src/nemochonk/nc_main.cpp   |  5 +++
+ 4 files changed, 76 insertions(+), 11 deletions(-)
+
+diff --git a/engine/src/nemochonk/nc_config.hpp b/engine/src/nemochonk/nc_config.hpp
+index 95f403356..ebaf0accb 100644
+--- a/engine/src/nemochonk/nc_config.hpp
++++ b/engine/src/nemochonk/nc_config.hpp
+@@ -90,6 +90,11 @@ struct NcConfig {
+     int mtp_n_layers = 1;
+     bool mtp_is_moe = true;
+     bool mtp_shortcut_moe = false;
++    // Where the MTP head lives in a GGUF: the tensor prefix of the draft block ("blk.40" for the
++    // Nano's nextn block, "mtp.blk.0" for the older layout).  Empty when the file carries no MTP.
++    // The safetensors path does not use it (its MTP tensors have their own names).
++    std::string mtp_prefix;
++    int mtp_block_idx = -1;
+     int mtp_dsa_topk = 2048;
+     int mtp_dsa_n_heads = 4;
+     int mtp_dsa_head_dim = 128;
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index a46d6d836..bd8c7ec49 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -2170,17 +2170,53 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+         if (!(gl.d_argmax_id    = gl.dev_alloc<int32_t>(64, err))) return false;
+         if (!(gl.d_argmax_val   = gl.dev_alloc<float>(64, err))) return false;
+ 
+-        if (opts.load_mtp && cfg_.has_mtp && !impl_->is_gguf && impl_->st.find("mtp_linear.weight")) {
++        if (opts.load_mtp) {
+             auto& m = impl_->mtp;
+             m.gpu_slot = n_gpus - 1;
+-            if (!impl_->upload_bf16(gl, "mtp_norm_e.weight", H, m.norm_e, err)) return false;
+-            if (!impl_->upload_bf16(gl, "mtp_norm_h.weight", H, m.norm_h, err)) return false;
+-            if (!impl_->upload_linear(gl, "mtp_linear.weight", H, 2 * H, m.linear, err)) return false;
+-            if (!impl_->upload_bf16(gl, "mtp_norm.weight", H, m.final_norm, err)) return false;
+-            if (!impl_->upload_bf16(gl, "mtp_layers.0.attention_norm.weight", H, m.attn_norm, err)) return false;
+-            if (!impl_->load_dsa(gl, "mtp_layers.0.attention", cfg_, m.dsa, err)) return false;
+-            if (!impl_->upload_bf16(gl, "mtp_layers.0.ffn_norm.weight", H, m.ffn_norm, err)) return false;
+-            if (!impl_->load_moe_dense_only(gl, "mtp_layers.0", cfg_, false, m.moe, err)) return false;
++            bool mtp_head_loaded = false;
++            if (impl_->is_gguf) {
++                // GGUF MTP: the draft head is a self-contained block (e.g. blk.40 for the Nano's
++                // nextn block).  Tensor names mirror the trunk: <prefix>.nextn.{enorm,hnorm,eh_proj,
++                // shared_head_norm}.weight, <prefix>.attn_*/indexer.*, <prefix>.ffn_* and the MoE
++                // expert tensors <prefix>.ffn_{up,down}_exps.weight.
++                const std::string bp = cfg_.mtp_prefix;
++                if (!bp.empty()) {
++                    if (!cfg_.mtp_is_moe) {
++                        err = "MTP block " + bp + " is not a MoE block (unsupported)";
++                        return false;
++                    }
++                    if (impl_->gguf.has_tensor(bp + ".ssm_a.weight")) {
++                        err = "MTP block " + bp + " uses the GDP mixer (unsupported)";
++                        return false;
++                    }
++                    if (!impl_->upload_bf16(gl, bp + ".nextn.enorm.weight", H, m.norm_e, err)) return false;
++                    if (!impl_->upload_bf16(gl, bp + ".nextn.hnorm.weight", H, m.norm_h, err)) return false;
++                    // eh_proj: GGUF ne0=2H (input: [embedding || hidden]), ne1=H (output rows).
++                    if (!impl_->upload_linear(gl, bp + ".nextn.eh_proj.weight", H, 2 * H, m.linear, err)) return false;
++                    if (!impl_->upload_bf16(gl, bp + ".nextn.shared_head_norm.weight", H, m.final_norm, err)) return false;
++                    if (!impl_->upload_bf16(gl, bp + ".attn_norm.weight", H, m.attn_norm, err)) return false;
++                    if (!impl_->load_dsa(gl, bp, cfg_, m.dsa, err)) return false;
++                    if (!impl_->upload_bf16(gl, bp + ".ffn_norm.weight", H, m.ffn_norm, err)) return false;
++                    if (!impl_->load_moe_dense_only(gl, bp, cfg_, false, m.moe, err)) return false;
++                    mtp_head_loaded = true;
++                }
++            } else if (impl_->st.find("mtp_linear.weight")) {
++                if (!impl_->upload_bf16(gl, "mtp_norm_e.weight", H, m.norm_e, err)) return false;
++                if (!impl_->upload_bf16(gl, "mtp_norm_h.weight", H, m.norm_h, err)) return false;
++                if (!impl_->upload_linear(gl, "mtp_linear.weight", H, 2 * H, m.linear, err)) return false;
++                if (!impl_->upload_bf16(gl, "mtp_norm.weight", H, m.final_norm, err)) return false;
++                if (!impl_->upload_bf16(gl, "mtp_layers.0.attention_norm.weight", H, m.attn_norm, err)) return false;
++                if (!impl_->load_dsa(gl, "mtp_layers.0.attention", cfg_, m.dsa, err)) return false;
++                if (!impl_->upload_bf16(gl, "mtp_layers.0.ffn_norm.weight", H, m.ffn_norm, err)) return false;
++                if (!impl_->load_moe_dense_only(gl, "mtp_layers.0", cfg_, false, m.moe, err)) return false;
++                mtp_head_loaded = true;
++            }
++            if (!mtp_head_loaded) {
++                err = impl_->is_gguf
++                        ? "MTP requested but this GGUF has no MTP head (no blk.N.nextn.eh_proj.weight)"
++                        : "MTP requested but this checkpoint has no MTP head (missing mtp_linear.weight)";
++                return false;
++            }
+             if (!(m.cache.k_cache     = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
+             if (!(m.cache.v_cache     = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
+             if (!(m.cache.idx_k_cache = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.dsa_head_dim, err))) return false;
+diff --git a/engine/src/nemochonk/nc_gguf.hpp b/engine/src/nemochonk/nc_gguf.hpp
+index c7e95f864..4acd9610c 100644
+--- a/engine/src/nemochonk/nc_gguf.hpp
++++ b/engine/src/nemochonk/nc_gguf.hpp
+@@ -160,6 +160,7 @@ public:
+ 
+         // Initialize NcConfig defaults matching NemoChonk
+         cfg = NcConfig{};
++        cfg.has_mtp = false;   // GGUF detection below is authoritative
+         cfg.num_residuals = 3;
+         cfg.wide_max_forget = 0.1f;
+         cfg.clamp_scale = 16.0f;
+@@ -290,6 +291,8 @@ public:
+                     cfg.gdp_decay_lower_bound = (float)v; cfg.has_gdp_decay_lower_bound = true;
+                 } else if (key == "nemochonk.hyper_connection.count") {
+                     int64_t v = 3; read_scalar_i64(vt, v); cfg.num_residuals = (int)v;
++                } else if (key == "nemochonk.nextn_predict_layers") {
++                    int64_t v = 1; read_scalar_i64(vt, v); cfg.mtp_n_layers = (int)v;
+                 } else if (key == "nemochonk.feed_forward_length" && vt == 9) {
+                     uint32_t et = 0; uint64_t cnt = 0; f.read((char*)&et, 4); f.read((char*)&cnt, 8);
+                     ffn_lens.resize((size_t)cnt);
+@@ -367,7 +370,13 @@ public:
+         for (int b = 0; b < 256; ++b) {
+             std::string bp = "blk." + std::to_string(b) + ".";
+             if (tensors.find(bp + "attn_norm.weight") == tensors.end()) break;
+-            if (tensors.find(bp + "nextn.eh_proj.weight") != tensors.end()) { cfg.has_mtp = true; break; }
++            if (tensors.find(bp + "nextn.eh_proj.weight") != tensors.end()) {
++                // MTP draft head lives in its own block (e.g. blk.40 for the Nano's nextn block).
++                cfg.has_mtp = true;
++                cfg.mtp_prefix = "blk." + std::to_string(b);
++                cfg.mtp_block_idx = b;
++                break;
++            }
+             BlockSpec spec;
+             spec.block_idx = b;
+             if (tensors.find(bp + "ssm_a.weight") != tensors.end()) {
+@@ -389,7 +398,17 @@ public:
+             }
+             cfg.blocks.push_back(spec);
+         }
+-        cfg.has_mtp = cfg.has_mtp || (tensors.find("mtp.blk.0.attn_norm.weight") != tensors.end());
++        if (tensors.find("mtp.blk.0.attn_norm.weight") != tensors.end() ||
++            tensors.find("mtp.blk.0.nextn.eh_proj.weight") != tensors.end()) {
++            cfg.has_mtp = true;
++            if (cfg.mtp_prefix.empty()) cfg.mtp_prefix = "mtp.blk.0";
++        }
++        if (cfg.has_mtp && !cfg.mtp_prefix.empty()) {
++            // Auto-detect the draft head's MoE flavour from its own tensors.
++            const std::string mp = cfg.mtp_prefix + ".";
++            cfg.mtp_is_moe = tensors.find(mp + "ffn_gate_inp.weight") != tensors.end();
++            cfg.mtp_shortcut_moe = tensors.find(mp + "ffn_pre_exp_norm.weight") != tensors.end();
++        }
+         return !cfg.blocks.empty();
+     }
+ 
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index 12dffd2d8..ad032ba31 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -139,6 +139,7 @@ void print_usage() {
+         "  --seed N               RNG seed (default: 42)\n"
+         "  --mtp 0|1              Enable MTP speculative head (default: 0)\n"
+         "  --mtp-depth K          MTP draft depth 1..3 (default: 3)\n"
++        "                        (works for GGUF: the draft head is the blk.N nextn block)\n"
+         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
+         "  --bench                Run official pp/tg benchmark sweep\n"
+         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
+@@ -191,6 +192,10 @@ int run_info(const std::string& model_dir) {
+                 cfg.routed_scale, cfg.clamp_scale);
+     std::printf("mtp:                %s (depth=%d, layers=%d, is_moe=%d, shortcut=%d)\n",
+                 cfg.has_mtp ? "present" : "none", cfg.mtp_depth, cfg.mtp_n_layers, (int)cfg.mtp_is_moe, (int)cfg.mtp_shortcut_moe);
++    if (cfg.has_mtp && !cfg.mtp_prefix.empty()) {
++        std::printf("mtp_block:          %s (tensors: %s.nextn.*, %s.attn_*, %s.ffn_*)\n",
++                    cfg.mtp_prefix.c_str(), cfg.mtp_prefix.c_str(), cfg.mtp_prefix.c_str(), cfg.mtp_prefix.c_str());
++    }
+     std::printf("%s:        %zu shards, %zu tensors\n", is_gguf ? "gguf" : "safetensors", n_shards, n_tensors);
+     return 0;
+ }
+-- 
+2.56.1
+
+
+From c1f22f084229fd659accba216ca60af938f0d56d Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 20:38:50 -0500
+Subject: [PATCH 06/11] nemochonk: MTP on GGUF works on P100 (allocate GDP
+ rollback history in GGUF path; merged helper commit 0961de026)
+
+---
+ engine/src/nemochonk/nc_engine.cu | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index bd8c7ec49..3da93ec93 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -1596,7 +1596,6 @@ struct NcEngine::Impl {
+             }
+             cudaMemcpyAsync(gl.d_emb_in, h_emb_stage, (size_t)T * H * 2, cudaMemcpyHostToDevice, gl.stream);
+         }
+-
+         nc_rmsnorm_bf16(gl.d_emb_in, m.norm_e, gl.d_normed, T, H, cfg.norm_eps, gl.stream);
+         nc_rmsnorm_bf16(prev_h, m.norm_h, gl.d_ffn_in, T, H, cfg.norm_eps, gl.stream);
+         nc_concat_bf16(gl.d_normed, gl.d_ffn_in, gl.d_mtp_concat, T, H, gl.stream);
+@@ -2059,6 +2058,12 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
+                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
+                 if (!(gs.ssm    = g.dev_alloc<float>((size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
++                if (opts.load_mtp) {
++                    if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)4 * cfg_.gdp_q_dim() * 3, err))) return false;
++                    if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)4 * cfg_.gdp_k_dim() * 3, err))) return false;
++                    if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)4 * cfg_.gdp_v_dim() * 3, err))) return false;
++                    if (!(gs.ssm_hist    = g.dev_alloc<float>((size_t)4 * cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
++                }
+             } else {
+                 if (!impl_->load_dsa(g, bp, cfg_, bw.dsa, err)) return false;
+                 auto& dc = impl_->dsa_caches[(size_t)spec.dsa_idx];
+-- 
+2.56.1
+
+
+From 19c4f03579bb44fb8efa17d025e399a50cc092a3 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 20:40:57 -0500
+Subject: [PATCH 07/11] nemochonk serve: fix tool_call event loss in
+ NemochonkOutputParser (feed empty flush) + tests
+
+---
+ terminal/serve/frontend.py             |  5 +++--
+ terminal/tests/test_setup_nemochonk.py | 21 +++++++++++++++++++++
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/terminal/serve/frontend.py b/terminal/serve/frontend.py
+index 6117662f4..3f2c54d70 100644
+--- a/terminal/serve/frontend.py
++++ b/terminal/serve/frontend.py
+@@ -3212,13 +3212,14 @@ class NemochonkOutputParser(OutputParser):
+                 out.extend(super().feed(translated[:idx]))
+             self.state = "reasoning"
+             translated = translated[idx + 7:]
+-        if translated:
+-            out.extend(super().feed(translated))
++        out.extend(super().feed(translated))
+         return out
+ 
+     def finish(self, reason: str | None = None) -> list[Event]:
+         tail = self._dialect.feed("", final=True)
+         out = super().feed(tail) if tail else []
++        # super().finish() calls self.feed("") to flush a streamed call; our feed() must reach the base
++        # parser even when the dialect returns no text (otherwise the final tool_call is lost as content).
+         return out + super().finish(reason)
+ 
+ 
+diff --git a/terminal/tests/test_setup_nemochonk.py b/terminal/tests/test_setup_nemochonk.py
+index 68c33a7b0..9ee9ab083 100644
+--- a/terminal/tests/test_setup_nemochonk.py
++++ b/terminal/tests/test_setup_nemochonk.py
+@@ -78,6 +78,27 @@ class TestNemochonkTui(unittest.TestCase):
+         self.assertIn(("reasoning", "plan"), types)
+         self.assertIn(("content", "ok"), types)
+ 
++    def test_nemochonk_output_parser_tool_call(self):
++        tools=[{"name":"get_weather","description":"Get current weather",
++                "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]
++        p = frontend.NemochonkOutputParser(thinking=False, tools=tools, stream_tools=True, recover=True, declared_only=True)
++        raw = '[THINK]call it[/THINK][TOOL_CALLS]get_weather[ARGS]{"city":"Paris"}'
++        evs = []
++        for i in range(0, len(raw), 3):
++            evs += p.feed(raw[i:i+3])
++        evs += p.finish("stop")
++        calls = [e.call for e in evs if e.kind == "tool_call"]
++        self.assertEqual(len(calls), 1)
++        self.assertEqual(calls[0].name, "get_weather")
++        self.assertEqual(calls[0].arguments, {"city": "Paris"})
++        self.assertFalse(any(e.kind == "content" and "<tool_call>" in (e.text or "") for e in evs))
++
++    def test_nemochonk_dialect_calls_alias(self):
++        d = nemochonk_dialect.NemochonkDialect()
++        out = d.feed('[CALLS]get_weather[ARGS]{"city":"Paris"}') + d.feed("", final=True)
++        self.assertIn("<tool_call>", out)
++        self.assertIn("<function=get_weather>", out)
++
+     def test_render_v15_prompt(self):
+         s = nemochonk_dialect.render_v15_prompt(
+             [{"role": "system", "content": "Be brief"}, {"role": "user", "content": "Hi"}],
+-- 
+2.56.1
+
+
+From 8f9046d369fd63134e9c26ff13a2f867fc5b9156 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 20:41:35 -0500
+Subject: [PATCH 08/11] nemochonk serve: engine_args keeps --serve (duplicate
+ definition fix)
+
+---
+ terminal/serve/nemochonk_kind.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/terminal/serve/nemochonk_kind.py b/terminal/serve/nemochonk_kind.py
+index a59cbf3a7..6ed545abc 100644
+--- a/terminal/serve/nemochonk_kind.py
++++ b/terminal/serve/nemochonk_kind.py
+@@ -54,7 +54,10 @@ def parse_info(text: str) -> dict:
+ 
+ 
+ def engine_args(cfg: dict | None, exe: str | None = None, *, announce: bool = True) -> list[str]:
+-    return [str(a) for a in ((cfg or {}).get("args") or [])]
++    args = [str(a) for a in ((cfg or {}).get("args") or [])]
++    if "--serve" not in args:
++        args.append("--serve")
++    return args
+ 
+ 
+ def refuse(engine, req: dict) -> None:
+-- 
+2.56.1
+
+
+From b6fa17501840954c22b0fa7fb7b7b6861178f6bc Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 20:42:30 -0500
+Subject: [PATCH 09/11] nemochonk: auto-generate tokenizer from GGUF in server
+ (_ensure_shape_tokenizer), export_to refactor, family tokenizer path, tests
+
+---
+ terminal/serve/server.py                    | 16 +++++++++++++++-
+ terminal/strata_control/nemochonk_family.py |  1 +
+ terminal/tests/test_setup_nemochonk.py      |  5 +++++
+ terminal/tools/strata_tokenizer.py          |  7 ++++++-
+ 4 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 01774aebf..f3605a429 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -9845,15 +9845,18 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
+     is_hy4 = hy4_kind.is_hy4(cfg)
+     is_ink = inkling_kind.is_inkling(cfg)
+     is_ling = ling32_kind.is_ling32(cfg)                # Ling-3.2-Air (tools/ling32_tokenizer.py)
++    is_nemo = nemochonk_kind.is_nemochonk(cfg)
+     args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+     model_raw = next((str(args[i + 1]) for i, tok in enumerate(args) if tok in ("--native", "--model") and i + 1 < len(args)), None)
+-    if not is_hy4 and not is_ink and not is_ling:
++    if not is_hy4 and not is_ink and not is_ling and not is_nemo:
+         if model_raw and hy4_kind.is_hy4_model_path(model_raw):
+             is_hy4 = True
+         elif model_raw and ling32_kind.is_ling32_model_path(model_raw):
+             is_ling = True
+         elif model_raw and "inkling" in model_raw.lower():
+             is_ink = True
++        elif model_raw and "nemochonk" in model_raw.lower():
++            is_nemo = True
+         else:
+             return False
+     cwd = Path(str(cfg.get("cwd") or "."))
+@@ -9864,6 +9867,17 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
+     tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+     if tools_dir not in sys.path:
+         sys.path.insert(0, tools_dir)
++    if is_nemo:
++        try:
++            import strata_tokenizer as ST
++            if model_path is not None and model_path.is_file() and model_path.suffix.lower() == ".gguf":
++                ST.extract_to(model_path, tpath)
++                if (tpath / "vocab.json").exists():
++                    print(f"[strata] generated missing tokenizer from {model_path.name} -> {tpath}", flush=True)
++                    return True
++        except Exception as exc:                     # noqa: BLE001
++            print(f"[strata] nemochonk tokenizer generation failed: {exc}", flush=True)
++        return (tpath / "vocab.json").exists()
+     try:
+         tok_mod = __import__("hy4_tokenizer" if is_hy4 else "ling32_tokenizer" if is_ling else "inkling_tokenizer")
+     except Exception:                                   # noqa: BLE001
+diff --git a/terminal/strata_control/nemochonk_family.py b/terminal/strata_control/nemochonk_family.py
+index dabc7610e..9b5e8d8c9 100644
+--- a/terminal/strata_control/nemochonk_family.py
++++ b/terminal/strata_control/nemochonk_family.py
+@@ -51,6 +51,7 @@ def build_run_config(
+         "title": TITLE,
+         "exe": str(exe_path),
+         "model": str(p),
++        "tokenizer": str((p.parent if p.is_file() else p) / "tokenizer"),
+         "args": ["--model", str(p), *plan["args"]],
+         "ctx": plan["ctx"],
+         "mtp": plan["mtp"],
+diff --git a/terminal/tests/test_setup_nemochonk.py b/terminal/tests/test_setup_nemochonk.py
+index 9ee9ab083..bd305d086 100644
+--- a/terminal/tests/test_setup_nemochonk.py
++++ b/terminal/tests/test_setup_nemochonk.py
+@@ -99,6 +99,11 @@ class TestNemochonkTui(unittest.TestCase):
+         self.assertIn("<tool_call>", out)
+         self.assertIn("<function=get_weather>", out)
+ 
++    def test_tekken_pretokenizer_registered(self):
++        from tools import strata_tokenizer as ST
++        self.assertEqual(ST.pre_tokenizer_kind("tekken-num3"), "tekken")
++        self.assertIn("\\p{N}{1,3}", ST.TEKKEN_NUM3_PATTERN)
++
+     def test_render_v15_prompt(self):
+         s = nemochonk_dialect.render_v15_prompt(
+             [{"role": "system", "content": "Be brief"}, {"role": "user", "content": "Hi"}],
+diff --git a/terminal/tools/strata_tokenizer.py b/terminal/tools/strata_tokenizer.py
+index 2938acf32..f82bbebe1 100644
+--- a/terminal/tools/strata_tokenizer.py
++++ b/terminal/tools/strata_tokenizer.py
+@@ -650,7 +650,12 @@ class PromptEncoder:
+ # ------------------------------------------------------------------ the pack's tokenizer/ directory
+ def extract(gguf_path, out_dir) -> dict:
+     """Write the tokenizer into `<out_dir>/tokenizer/` so the engine never opens the weight shards for it."""
+-    out = pathlib.Path(out_dir) / "tokenizer"
++    return extract_to(gguf_path, pathlib.Path(out_dir) / "tokenizer")
++
++
++def extract_to(gguf_path, out) -> dict:
++    """Write the tokenizer files directly into directory `out`."""
++    out = pathlib.Path(out)
+     out.mkdir(parents=True, exist_ok=True)
+     tk = Tokenizer.from_gguf(gguf_path)
+     _kind = pre_tokenizer_kind(tk.pre)
+-- 
+2.56.1
+
+
+From 52f47293969a283e4f3e0a718945d283598c511a Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Thu, 17 Dec 2026 21:58:22 -0500
+Subject: [PATCH 10/11] P100 native Q8_0 dense + offline S_K expert sidecar
+ (S2/S3/S4)
+
+- Keep GGUF Q8_0 dense tensors native on P100 with repacked-row kernels
+  (M=1 GEMV, M<=4 vec, tiled GEMM); fuse GDP Q8 path and unpermute U-H-D.
+  Dense phase drops ~3.8ms -> ~0.7ms; MTP=0 decode 16.9 -> 47.7 tok/s.
+- Add nc-quant-experts offline converter (MXFP4 -> S2_K/S3_K/S4_K) and
+  engine sidecar loader + grouped GPU S_K MoE kernels (w1/Q8_1/fused
+  clamped-ReLU^2/Q8_1/w2). Sidecar S2_K fits 99.7% experts in 2xP100 VRAM.
+- Note: naive S2_K/S3_K expert quantization degrades Mistral-5-Nano text
+  quality severely (row cos ~0.87/0.97), so sidecar remains opt-in via
+  NC_EXPERT_S2K; default live path stays exact MXFP4 + Q8 dense.
+---
+ engine/src/nemochonk/CMakeLists.txt       |   6 +
+ engine/src/nemochonk/nc_engine.cu         | 333 +++++++++++++++++--
+ engine/src/nemochonk/nc_gguf.hpp          |  17 +
+ engine/src/nemochonk/nc_kernels.cu        | 387 +++++++++++++++++++++-
+ engine/src/nemochonk/nc_kernels.cuh       |  23 ++
+ engine/src/nemochonk/nc_quant_experts.cpp | 271 +++++++++++++++
+ 6 files changed, 1004 insertions(+), 33 deletions(-)
+ create mode 100644 engine/src/nemochonk/nc_quant_experts.cpp
+
+diff --git a/engine/src/nemochonk/CMakeLists.txt b/engine/src/nemochonk/CMakeLists.txt
+index dcb80c024..90329c808 100644
+--- a/engine/src/nemochonk/CMakeLists.txt
++++ b/engine/src/nemochonk/CMakeLists.txt
+@@ -137,6 +137,12 @@ if(COMMAND strata_utf8_manifest)
+   strata_utf8_manifest(strata-nemochonk)
+ endif()
+ 
++
++# CPU-only offline expert quantizer (S2_K sidecar from NemoChonk MXFP4 GGUF)
++add_executable(nc-quant-experts nc_quant_experts.cpp)
++target_include_directories(nc-quant-experts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++target_link_libraries(nc-quant-experts PRIVATE Threads::Threads)
++
+ add_executable(nc_unit_test nc_unit_test.cpp)
+ target_link_libraries(nc_unit_test PRIVATE nemochonk_core)
+ if(_nc_target_cuda_archs)
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index 3da93ec93..8ba5fc565 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -11,8 +11,10 @@
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
++#include <fcntl.h>
+ #include <numeric>
+ #include <thread>
++#include <unistd.h>
+ 
+ namespace strata::nemochonk {
+ 
+@@ -118,6 +120,7 @@ struct MoeLayerWeights {
+     const uint8_t* host_w2_s(int e) const { return slices[(size_t)e].fmt == ExpertFmt::MXFP4 ? (host_arena.get() + slices[(size_t)e].s2_off) : nullptr; }
+ 
+     uint8_t* gpu_slot_base(int slot, const ExpertBytes& eb) const { return d_expert_pool + (size_t)slot * eb.total(); }
++    uint8_t* gpu_slot_base_n(int slot, size_t bytes) const { return d_expert_pool + (size_t)slot * bytes; }
+     const uint8_t* gpu_w1_p(int slot, const ExpertBytes& eb) const { return gpu_slot_base(slot, eb); }
+     const uint8_t* gpu_w1_s(int slot, const ExpertBytes& eb) const { return gpu_w1_p(slot, eb) + eb.w1_packed; }
+     const uint8_t* gpu_w2_p(int slot, const ExpertBytes& eb) const { return gpu_w1_s(slot, eb) + eb.w1_scale; }
+@@ -261,6 +264,10 @@ struct GpuCtx {
+     int32_t*        d_task_tok = nullptr;
+     float*          d_task_wt = nullptr;
+     GpuExpertGroup* d_groups = nullptr;
++    NcSkGroup*      d_sk_groups = nullptr;
++    NcBlockQ8_1_G64* d_sk_xq_lat = nullptr;
++    NcBlockQ8_1_G64* d_sk_xq_inter = nullptr;
++    float*          d_sk_inter = nullptr;
+ 
+     int32_t* h_topk_ids = nullptr;
+     float*   h_topk_wts = nullptr;
+@@ -437,6 +444,26 @@ struct NcEngine::Impl {
+     std::vector<std::vector<uint32_t>> route_profile;
+     int fp8_linear_count = 0;
+     int sk_expert_count = 0;
++    // Offline S_K expert sidecar (NC_EXPERT_S2K=path)
++    bool sk_sidecar = false;
++    int  sk_bits = 2;
++    int  sk_sidecar_layers = 0;
++    size_t sk_blob_bytes = 0, sk_w1_bytes = 0, sk_w2_bytes = 0;
++    uint64_t sk_data_off = 0;
++    int  sk_fd = -1;
++    std::vector<std::vector<std::pair<int, float>>> sk_buckets;
++
++    bool read_sk_expert(int moe_idx, int e, int E, void* dst, std::string& err) const {
++        if (!sk_sidecar || sk_fd < 0 || moe_idx < 0) { err = "sidecar expert requested without sidecar"; return false; }
++        uint64_t off = sk_data_off + ((uint64_t)moe_idx * (uint64_t)E + (uint64_t)e) * (uint64_t)sk_blob_bytes;
++        size_t done = 0;
++        while (done < sk_blob_bytes) {
++            ssize_t got = ::pread(sk_fd, (uint8_t*)dst + done, sk_blob_bytes - done, (off_t)(off + done));
++            if (got <= 0) { err = "sidecar read failed at layer " + std::to_string(moe_idx) + " expert " + std::to_string(e); return false; }
++            done += (size_t)got;
++        }
++        return true;
++    }
+ 
+     // Reusable prefill expert buckets (zero per-layer heap allocs!)
+     std::vector<std::vector<std::pair<int, float>>> gpu_buckets;
+@@ -521,6 +548,52 @@ struct NcEngine::Impl {
+         return !off && g.sm_version < 75;
+     }
+ 
++    static bool p100_q8_dense_on(const GpuCtx& g) {
++        static const bool off = [] {
++            const char* e = std::getenv("NC_P100_NO_Q8");
++            if (e && *e && std::string(e) != "0") return true;
++            const char* f = std::getenv("NC_P100_FP16_DENSE");
++            if (f && *f && std::string(f) != "0") return true;
++            const char* b = std::getenv("NC_P100_BF16");
++            return b && *b && std::string(b) != "0";
++        }();
++        return !off && g.sm_version < 75;
++    }
++
++    static size_t q8_packed_row_bytes(size_t K) {
++        const size_t nblk = K / 32;
++        const size_t sbytes = (nblk * 2 + 15) & ~size_t(15);
++        return sbytes + nblk * 32;
++    }
++    static void repack_q8_rows(const uint8_t* src, int N, int K, uint8_t* dst) {
++        const size_t nblk = (size_t)K / 32;
++        const size_t sbytes = (nblk * 2 + 15) & ~size_t(15);
++        const size_t rbytes = sbytes + nblk * 32;
++        for (int r = 0; r < N; ++r) {
++            const uint8_t* sr = src + (size_t)r * nblk * 34;
++            uint8_t* dr = dst + (size_t)r * rbytes;
++            for (size_t b = 0; b < nblk; ++b) {
++                std::memcpy(dr + b * 2, sr + b * 34, 2);
++                std::memcpy(dr + sbytes + b * 32, sr + b * 34 + 2, 32);
++            }
++        }
++    }
++    bool upload_gguf_q8_tensor(GpuCtx& g, const std::string& name, int N, int K,
++                               uint8_t*& dst, std::string& err) {
++        if ((K & 31) != 0) return false;
++        const size_t nblk = (size_t)K / 32;
++        const size_t raw_bytes = (size_t)N * nblk * 34;
++        std::vector<uint8_t> raw(raw_bytes);
++        if (!gguf.read_raw(name, raw.data(), raw_bytes, err)) return false;
++        const size_t packed_bytes = (size_t)N * q8_packed_row_bytes((size_t)K);
++        std::vector<uint8_t> packed(packed_bytes);
++        repack_q8_rows(raw.data(), N, K, packed.data());
++        dst = g.dev_alloc<uint8_t>(packed_bytes, err);
++        if (!dst) return false;
++        NC_CUDA_CHECK(cudaMemcpy(dst, packed.data(), packed_bytes, cudaMemcpyHostToDevice));
++        return true;
++    }
++
+     bool upload_dense_bf16_vec(GpuCtx& g, const std::vector<uint16_t>& buf, size_t elems,
+                                NcLinearWeight& out, std::string& err) {
+         out.bf16 = g.dev_alloc<__nv_bfloat16>(elems, err);
+@@ -549,6 +622,11 @@ struct NcEngine::Impl {
+         g.max_linear_io    = std::max(g.max_linear_io, (size_t)(N + K));
+         if (is_gguf) {
+             out.is_fp8 = false;
++            if (p100_q8_dense_on(g) && gguf.is_q8_0(weight_name)) {
++                if (!upload_gguf_q8_tensor(g, weight_name, N, K, out.q8w, err)) return false;
++                out.stored_q8_0 = true;
++                return true;
++            }
+             if (!p100_fp16_dense_on(g)) return upload_bf16(g, weight_name, (size_t)N * K, out.bf16, err);
+             std::vector<uint16_t> buf((size_t)N * (size_t)K);
+             if (!gguf.read_bf16(weight_name, buf.data(), (size_t)N * (size_t)K, err)) return false;
+@@ -626,6 +704,32 @@ struct NcEngine::Impl {
+             out.is_fp8 = false;
+             g.max_linear_elems = std::max(g.max_linear_elems, (size_t)total_N * (size_t)K);
+             g.max_linear_io    = std::max(g.max_linear_io, (size_t)(total_N + K));
++            if (p100_q8_dense_on(g)) {
++                bool all_q8 = (K & 31) == 0;
++                for (const auto& it : items) all_q8 = all_q8 && gguf.is_q8_0(it.first);
++                if (all_q8) {
++                    const size_t raw_rb = (size_t)(K / 32) * 34;
++                    const size_t map_rb = q8_packed_row_bytes((size_t)K);
++                    const size_t raw_bytes = (size_t)total_N * raw_rb;
++                    const size_t map_bytes = (size_t)total_N * map_rb;
++                    std::vector<uint8_t> raw(raw_bytes);
++                    size_t row_off = 0;
++                    for (const auto& it : items) {
++                        size_t tbytes = (size_t)it.second * raw_rb;
++                        auto tit = gguf.tensors.find(it.first);
++                        if (tit == gguf.tensors.end() || !gguf.read_raw_slice(tit->second, 0, tbytes, raw.data() + row_off * raw_rb, err)) return false;
++                        row_off += (size_t)it.second;
++                    }
++                    std::vector<uint8_t> packed(map_bytes);
++                    repack_q8_rows(raw.data(), total_N, K, packed.data());
++                    out.q8w = g.dev_alloc<uint8_t>(map_bytes, err);
++                    if (!out.q8w) return false;
++                    NC_CUDA_CHECK(cudaMemcpy(out.q8w, packed.data(), map_bytes, cudaMemcpyHostToDevice));
++                    out.stored_q8_0 = true;
++                    stacked = true;
++                    return true;
++                }
++            }
+             std::vector<uint16_t> buf((size_t)total_N * (size_t)K);
+             size_t row_off = 0;
+             for (const auto& it : items) {
+@@ -818,8 +922,14 @@ struct NcEngine::Impl {
+             if (!upload_linear(g, prefix + ".ffn_down_shexp.weight", H, I, m.shared_w2, err)) return false;
+             m.slices.resize((size_t)E);
+             for (int e = 0; e < E; ++e) {
+-                m.slices[(size_t)e].fmt = ExpertFmt::MXFP4;
+-                m.slices[(size_t)e].nbytes = eb.total();
++                if (sk_sidecar) {
++                    m.slices[(size_t)e].fmt = (sk_bits == 4) ? ExpertFmt::S4_K : (sk_bits == 3 ? ExpertFmt::S3_K : ExpertFmt::S2_K);
++                    m.slices[(size_t)e].nbytes = sk_blob_bytes;
++                    sk_expert_count++;
++                } else {
++                    m.slices[(size_t)e].fmt = ExpertFmt::MXFP4;
++                    m.slices[(size_t)e].nbytes = eb.total();
++                }
+             }
+             m.expert_to_slot.assign((size_t)E, -1);
+             m.expert_hits.assign((size_t)E, 0);
+@@ -878,44 +988,49 @@ struct NcEngine::Impl {
+         const int E = cfg.num_experts;
+         const int L = cfg.expert_latent_dim;
+         const int I = cfg.expert_hidden_dim;
+-        std::vector<int> mxfp4_ids;
+-        mxfp4_ids.reserve((size_t)E);
+-        for (int e = 0; e < E; ++e) {
+-            if (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) mxfp4_ids.push_back(e);
++        const size_t slot_bytes = sk_sidecar ? sk_blob_bytes : eb.total();
++        std::vector<int> slot_ids;
++        slot_ids.reserve((size_t)E);
++        if (sk_sidecar) {
++            for (int e = 0; e < E; ++e) slot_ids.push_back(e);
++        } else {
++            for (int e = 0; e < E; ++e) {
++                if (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) slot_ids.push_back(e);
++            }
+         }
+         if (m.moe_idx >= 0 && (size_t)m.moe_idx < route_profile.size()) {
+             const auto& prof = route_profile[(size_t)m.moe_idx];
+             if ((int)prof.size() == E) {
+-                std::stable_sort(mxfp4_ids.begin(), mxfp4_ids.end(), [&](int a, int b) {
++                std::stable_sort(slot_ids.begin(), slot_ids.end(), [&](int a, int b) {
+                     return prof[(size_t)a] > prof[(size_t)b];
+                 });
+             }
+         }
+ 
+-        m.vram_slots = std::min(slots, (int)mxfp4_ids.size());
++        m.vram_slots = std::min(slots, (int)slot_ids.size());
+         m.slot_to_expert.assign((size_t)m.vram_slots, -1);
+         m.slot_last_use.assign((size_t)m.vram_slots, 0);
+ 
+-        const int avail_for_peer = std::max(0, (int)mxfp4_ids.size() - m.vram_slots);
+-        m.peer_vram_slots = (peer && peer->active()) ? std::min(peer_slots, avail_for_peer) : 0;
++        const int avail_for_peer = std::max(0, (int)slot_ids.size() - m.vram_slots);
++        m.peer_vram_slots = (!sk_sidecar && peer && peer->active()) ? std::min(peer_slots, avail_for_peer) : 0;
+         m.peer_expert_to_slot.assign((size_t)E, -1);
+         m.peer_slot_to_expert.assign((size_t)m.peer_vram_slots, -1);
+ 
+-        // Permanently pinned if either ALL MXFP4 experts fit in GPU0+Peer VRAM or LRU promotion is disabled
+-        const bool skip_host_for_vram = (m.vram_slots + m.peer_vram_slots >= (int)mxfp4_ids.size()) || (promote_thresh <= 0);
++        // Sidecar SK experts keep a host copy in all cases (25 GiB fits RAM; simplifies VRAM upload + CPU fallback)
++        const bool skip_host_for_vram = !sk_sidecar && ((m.vram_slots + m.peer_vram_slots >= (int)slot_ids.size()) || (promote_thresh <= 0));
+         m.pinned_mxfp4_no_host = skip_host_for_vram;
+ 
+         std::vector<bool> in_vram((size_t)E, false);
+         std::vector<bool> in_peer((size_t)E, false);
+         for (int s = 0; s < m.vram_slots; ++s) {
+-            int e = mxfp4_ids[(size_t)s];
++            int e = slot_ids[(size_t)s];
+             in_vram[(size_t)e] = true;
+             m.expert_to_slot[(size_t)e] = s;
+             m.slot_to_expert[(size_t)s] = e;
+             m.slot_last_use[(size_t)s] = 1;
+         }
+         for (int s = 0; s < m.peer_vram_slots; ++s) {
+-            int e = mxfp4_ids[(size_t)(m.vram_slots + s)];
++            int e = slot_ids[(size_t)(m.vram_slots + s)];
+             in_peer[(size_t)e] = true;
+             m.peer_expert_to_slot[(size_t)e] = s;
+             m.peer_slot_to_expert[(size_t)s] = e;
+@@ -925,7 +1040,7 @@ struct NcEngine::Impl {
+         // Allocate VRAM expert pool on Primary GPU
+         if (m.vram_slots > 0) {
+             cudaSetDevice(g.dev_id);
+-            m.d_expert_pool = g.dev_alloc<uint8_t>((size_t)m.vram_slots * eb.total(), err);
++            m.d_expert_pool = g.dev_alloc<uint8_t>((size_t)m.vram_slots * slot_bytes, err);
+             if (!m.d_expert_pool) return false;
+         }
+         // Allocate VRAM expert pool on Peer GPU (always pinned on peer, never needs host duplicate!)
+@@ -972,7 +1087,11 @@ struct NcEngine::Impl {
+                     std::string ep = m.ckpt_prefix + ".experts." + std::to_string(e);
+                     const auto& sl = m.slices[(size_t)e];
+                     std::string lerr;
+-                    if (is_gguf) {
++                    if (is_gguf && sk_sidecar) {
++                        if (!read_sk_expert(m.moe_idx, e, E, m.host_arena.get() + sl.w1_off, lerr)) {
++                            terrs[(size_t)t] = lerr; return;
++                        }
++                    } else if (is_gguf) {
+                         if (!gguf.read_expert_mxfp4(m.ckpt_prefix + ".ffn_up_exps.weight", e, (int64_t)I * L,
+                                                     m.host_arena.get() + sl.w1_off, m.host_arena.get() + sl.s1_off, lerr) ||
+                             !gguf.read_expert_mxfp4(m.ckpt_prefix + ".ffn_down_exps.weight", e, (int64_t)L * I,
+@@ -1001,13 +1120,13 @@ struct NcEngine::Impl {
+         for (auto& th : threads) th.join();
+         for (const auto& te : terrs) if (!te.empty()) { err = te; return false; }
+ 
+-        // Upload VRAM-resident MXFP4 experts (either from host_arena or directly via tiny staging buffer!)
++        // Upload VRAM-resident experts (from host_arena, or directly via tiny staging buffer for MXFP4)
+         if (m.vram_slots > 0) {
+             cudaSetDevice(g.dev_id);
+             if (!skip_host_for_vram) {
+                 for (int s = 0; s < m.vram_slots; ++s) {
+-                    int e = mxfp4_ids[(size_t)s];
+-                    NC_CUDA_CHECK(cudaMemcpy(m.gpu_slot_base(s, eb), m.host_w1_p(e), eb.total(), cudaMemcpyHostToDevice));
++                    int e = slot_ids[(size_t)s];
++                    NC_CUDA_CHECK(cudaMemcpy(m.gpu_slot_base_n(s, slot_bytes), m.host_w1_p(e), slot_bytes, cudaMemcpyHostToDevice));
+                 }
+             } else {
+                 // Parallel disk read in small 16-expert batches -> H2D -> drop staging buffer (0 permanent RAM!)
+@@ -1020,7 +1139,7 @@ struct NcEngine::Impl {
+                     bths.reserve((size_t)cnt);
+                     for (int j = 0; j < cnt; ++j) {
+                         bths.emplace_back([&, j]() {
+-                            int e = mxfp4_ids[(size_t)(s0 + j)];
++                            int e = slot_ids[(size_t)(s0 + j)];
+                             uint8_t* dst = stage.data() + (size_t)j * eb.total();
+                             std::string lerr;
+                             if (is_gguf) {
+@@ -1062,7 +1181,7 @@ struct NcEngine::Impl {
+                 bths.reserve((size_t)cnt);
+                 for (int j = 0; j < cnt; ++j) {
+                     bths.emplace_back([&, j]() {
+-                        int e = mxfp4_ids[(size_t)(m.vram_slots + s0 + j)];
++                        int e = slot_ids[(size_t)(m.vram_slots + s0 + j)];
+                         uint8_t* dst = stage.data() + (size_t)j * eb.total();
+                         std::string lerr;
+                         if (is_gguf) {
+@@ -1216,6 +1335,8 @@ struct NcEngine::Impl {
+         bool cpu_async_started = false;
+         std::vector<CpuExpertGroup> cpu_groups;
+         std::vector<int> promote_candidates;
++        struct SkTask { int expert; int tok; float wt; };
++        std::vector<SkTask> sk_tasks;
+     };
+ 
+     static inline uint16_t host_f32_to_bf16(float x) noexcept {
+@@ -1259,6 +1380,7 @@ struct NcEngine::Impl {
+ 
+         plan.cpu_groups.clear();
+         plan.promote_candidates.clear();
++        plan.sk_tasks.clear();
+         plan.n_gpu_tasks = 0;
+         plan.n_gpu_groups = 0;
+         plan.n_peer_tasks = 0;
+@@ -1279,13 +1401,17 @@ struct NcEngine::Impl {
+                 if (slot >= 0) {
+                     stats.vram_expert_hits++;
+                     m.slot_last_use[(size_t)slot] = ++m.lru_clock;
+-                    g.h_w1_ptrs[gcnt] = m.gpu_w1_p(slot, eb);
+-                    g.h_s1_ptrs[gcnt] = m.gpu_w1_s(slot, eb);
+-                    g.h_w2_ptrs[gcnt] = m.gpu_w2_p(slot, eb);
+-                    g.h_s2_ptrs[gcnt] = m.gpu_w2_s(slot, eb);
+-                    g.h_task_tok[gcnt] = 0;
+-                    g.h_task_wt[gcnt]  = wt;
+-                    ++gcnt;
++                    if (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) {
++                        g.h_w1_ptrs[gcnt] = m.gpu_w1_p(slot, eb);
++                        g.h_s1_ptrs[gcnt] = m.gpu_w1_s(slot, eb);
++                        g.h_w2_ptrs[gcnt] = m.gpu_w2_p(slot, eb);
++                        g.h_s2_ptrs[gcnt] = m.gpu_w2_s(slot, eb);
++                        g.h_task_tok[gcnt] = 0;
++                        g.h_task_wt[gcnt]  = wt;
++                        ++gcnt;
++                    } else {
++                        plan.sk_tasks.push_back({e, 0, wt});
++                    }
+                 } else if (pslot >= 0) {
+                     stats.peer_expert_hits++;
+                     peer.h_w1_ptrs[pcnt] = m.peer_w1_p(pslot, eb);
+@@ -1330,6 +1456,7 @@ struct NcEngine::Impl {
+                 gpu_buckets[(size_t)e].clear();
+                 if (peer.active()) peer_buckets[(size_t)e].clear();
+                 cpu_buckets[(size_t)e].clear();
++                sk_buckets[(size_t)e].clear();
+             }
+             for (int t = 0; t < T; ++t) {
+                 for (int k = 0; k < K; ++k) {
+@@ -1342,7 +1469,8 @@ struct NcEngine::Impl {
+                     if (slot >= 0) {
+                         stats.vram_expert_hits++;
+                         m.slot_last_use[(size_t)slot] = ++m.lru_clock;
+-                        gpu_buckets[(size_t)e].push_back({t, wt});
++                        if (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) gpu_buckets[(size_t)e].push_back({t, wt});
++                        else sk_buckets[(size_t)e].push_back({t, wt});
+                     } else if (pslot >= 0) {
+                         stats.peer_expert_hits++;
+                         peer_buckets[(size_t)e].push_back({t, wt});
+@@ -1422,6 +1550,13 @@ struct NcEngine::Impl {
+                     }
+                 }
+             }
++            for (int e = 0; e < E; ++e) {
++                const auto& sb = sk_buckets[(size_t)e];
++                for (size_t i = 0; i < sb.size(); i += max_gpu_g) {
++                    size_t c = std::min<size_t>(max_gpu_g, sb.size() - i);
++                    for (size_t j = 0; j < c; ++j) plan.sk_tasks.push_back({e, sb[i + j].first, sb[i + j].second});
++                }
++            }
+             plan.n_gpu_tasks = tok_off;
+             plan.n_gpu_groups = grp_cnt;
+             plan.n_peer_tasks = p_tok_off;
+@@ -1500,6 +1635,42 @@ struct NcEngine::Impl {
+         nc_clamped_relu2_inplace(g.d_shared_inter, (int64_t)T * I, cfg.clamp_scale, g.stream);
+         nc_linear(g.cublas, g.d_shared_inter, m.shared_w2, shared_out, T, g.d_fp8_deq, g.stream);
+ 
++        if (!plan.sk_tasks.empty()) {
++            const int L2 = cfg.expert_latent_dim, I2 = cfg.expert_hidden_dim;
++            std::vector<NcSkGroup> hg;
++            hg.reserve(plan.sk_tasks.size());
++            size_t ti = 0;
++            while (ti < plan.sk_tasks.size()) {
++                const int e = plan.sk_tasks[ti].expert;
++                NcSkGroup grp{};
++                grp.task_offset = (int)ti;
++                grp.count = 0;
++                int slot = m.expert_to_slot[(size_t)e];
++                if (slot < 0) { ti++; continue; }
++                grp.w1 = m.gpu_slot_base_n(slot, sk_blob_bytes);
++                grp.w2 = grp.w1 + sk_w1_bytes;
++                while (ti < plan.sk_tasks.size() && plan.sk_tasks[ti].expert == e && grp.count < 8) {
++                    grp.tok_idx[grp.count] = plan.sk_tasks[ti].tok;
++                    grp.wt[grp.count] = plan.sk_tasks[ti].wt;
++                    grp.count++;
++                    ++ti;
++                }
++                hg.push_back(grp);
++            }
++            const int total_tasks = (int)plan.sk_tasks.size();
++            if (!hg.empty()) {
++                cudaMemcpyAsync(g.d_sk_groups, hg.data(), hg.size() * sizeof(NcSkGroup),
++                                cudaMemcpyHostToDevice, g.stream);
++                nc_fwht64_quant_q8_1_gpu(g.d_latent_in_f32, g.d_sk_xq_lat, T, L2, g.stream);
++                nc_sk_moe_w1_grouped(g.d_sk_xq_lat, g.d_sk_groups, g.d_sk_inter,
++                                     (int)hg.size(), I2, L2, sk_bits, g.stream);
++                nc_clamped_relu2_f32_bf16(g.d_sk_inter, (int64_t)total_tasks * I2, cfg.clamp_scale, g.stream);
++                nc_fwht64_quant_q8_1_gpu(g.d_sk_inter, g.d_sk_xq_inter, total_tasks, I2, g.stream);
++                nc_sk_moe_w2_grouped(g.d_sk_xq_inter, g.d_sk_groups, g.d_latent_accum,
++                                     (int)hg.size(), L2, I2, sk_bits, g.stream);
++            }
++        }
++
+         if (plan.n_gpu_tasks > 0) {
+             if (!plan.use_grouped_gpu) {
+                 nc_mxfp4_experts_gpu_batched(
+@@ -1680,6 +1851,8 @@ void NcEngine::unload() {
+     if (impl_->h_emb_stage) { cudaFreeHost(impl_->h_emb_stage); impl_->h_emb_stage = nullptr; }
+     if (impl_->h_streams_bridge) { cudaFreeHost(impl_->h_streams_bridge); impl_->h_streams_bridge = nullptr; }
+     impl_->cpu_pool.reset();
++    if (impl_->sk_fd >= 0) { ::close(impl_->sk_fd); impl_->sk_fd = -1; }
++    impl_->sk_sidecar = false;
+     impl_->st.close();
+     cur_pos_ = 0;
+ }
+@@ -1715,8 +1888,45 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+     impl_->eb.w1_scale  = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 32);
+     impl_->eb.w2_packed = (size_t)cfg_.expert_latent_dim * (size_t)(cfg_.expert_hidden_dim / 2);
+     impl_->eb.w2_scale  = (size_t)cfg_.expert_latent_dim * (size_t)(cfg_.expert_hidden_dim / 32);
++    impl_->sk_sidecar = false;
++    impl_->sk_fd = -1;
++    if (const char* sp = std::getenv("NC_EXPERT_S2K")) {
++        if (*sp) {
++            int fd = ::open(sp, O_RDONLY);
++            if (fd < 0) { err = std::string("cannot open NC_EXPERT_S2K sidecar: ") + sp; return false; }
++            uint8_t hdr[128];
++            if (::pread(fd, hdr, 128, 0) != 128 || std::memcmp(hdr, "NCSKEX01", 8) != 0) {
++                ::close(fd); err = "bad NC_EXPERT_S2K sidecar header"; return false;
++            }
++            auto g32 = [&](size_t off) { uint32_t v; std::memcpy(&v, hdr + off, 4); return v; };
++            auto g64 = [&](size_t off) { uint64_t v; std::memcpy(&v, hdr + off, 8); return v; };
++            uint32_t ver = g32(8), layers = g32(12), experts = g32(16), latent = g32(20), inter = g32(24);
++            uint32_t code = g32(28), bits = g32(32), data_off = (uint32_t)g64(56);
++            uint64_t blob = g64(48);
++            const int want_layers = cfg_.num_moe_layers + (cfg_.has_mtp ? 1 : 0);
++            if (ver != 1 || (int)layers < cfg_.num_moe_layers || (int)experts != cfg_.num_experts ||
++                (int)latent != cfg_.expert_latent_dim || (int)inter != cfg_.expert_hidden_dim ||
++                bits < 2 || bits > 4 || code != (uint32_t)bits || (int)layers < want_layers - (cfg_.has_mtp ? 0 : 1)) {
++                ::close(fd); err = "NC_EXPERT_S2K sidecar dimensions/version mismatch"; return false;
++            }
++            impl_->sk_bits = (int)bits;
++            impl_->sk_sidecar_layers = (int)layers;
++            impl_->sk_blob_bytes = (size_t)blob;
++            impl_->sk_w1_bytes = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 256) * (size_t)((bits == 2) ? 70 : (bits == 3 ? 102 : 134));
++            impl_->sk_w2_bytes = (size_t)cfg_.expert_latent_dim * (size_t)(cfg_.expert_hidden_dim / 256) * (size_t)((bits == 2) ? 70 : (bits == 3 ? 102 : 134));
++            if (impl_->sk_w1_bytes + impl_->sk_w2_bytes != impl_->sk_blob_bytes) {
++                ::close(fd); err = "NC_EXPERT_S2K sidecar blob size mismatch"; return false;
++            }
++            impl_->sk_data_off = data_off;
++            impl_->sk_fd = fd;
++            impl_->sk_sidecar = true;
++            if (!opts.quiet) std::fprintf(stderr, "[nc] Expert sidecar: %s (S%d_K, %d layers, %d experts, %.2f GiB)\n",
++                                           sp, impl_->sk_bits, impl_->sk_sidecar_layers, cfg_.num_experts, (double)blob * layers * experts / 1073741824.0);
++        }
++    }
+     impl_->gpu_buckets.resize((size_t)cfg_.num_experts);
+     impl_->peer_buckets.resize((size_t)cfg_.num_experts);
++    impl_->sk_buckets.resize((size_t)cfg_.num_experts);
+     impl_->cpu_buckets.resize((size_t)cfg_.num_experts);
+     if (opts.peer_direct_signal >= 0) {
+         impl_->peer_direct_signal = (opts.peer_direct_signal != 0);
+@@ -1931,6 +2141,12 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+         if (!(g.d_task_tok = g.dev_alloc<int32_t>((size_t)Tmax * K, err))) return false;
+         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
+         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
++        if (impl_->sk_sidecar) {
++            if (!(g.d_sk_groups   = g.dev_alloc<NcSkGroup>((size_t)Tmax * K, err))) return false;
++            if (!(g.d_sk_xq_lat   = g.dev_alloc<NcBlockQ8_1_G64>((size_t)Tmax * (L / 64), err))) return false;
++            if (!(g.d_sk_xq_inter = g.dev_alloc<NcBlockQ8_1_G64>((size_t)Tmax * K * (I / 64), err))) return false;
++            if (!(g.d_sk_inter    = g.dev_alloc<float>((size_t)Tmax * K * I, err))) return false;
++        }
+ 
+         NC_CUDA_CHECK(cudaMallocHost(&g.h_topk_ids, (size_t)Tmax * K * sizeof(int32_t)));
+         NC_CUDA_CHECK(cudaMallocHost(&g.h_topk_wts, (size_t)Tmax * K * sizeof(float)));
+@@ -1987,6 +2203,57 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                 {
+                     const int total_N = cfg_.gdp_q_dim() + cfg_.gdp_k_dim() + cfg_.gdp_v_dim()
+                                       + cfg_.gdp_o_dim() + nh + nh * hh;
++                    const bool gdp_q8 = impl_->p100_q8_dense_on(g) && impl_->gguf.is_q8_0(bp + ".attn_q.weight") &&
++                        impl_->gguf.is_q8_0(bp + ".attn_k.weight") && impl_->gguf.is_q8_0(bp + ".attn_v.weight") &&
++                        impl_->gguf.is_q8_0(bp + ".attn_gate.weight") && impl_->gguf.is_q8_0(bp + ".ssm_alpha.weight") &&
++                        impl_->gguf.is_q8_0(bp + ".ssm_beta.weight");
++                    if (gdp_q8) {
++                        const size_t row_bytes = (size_t)(H / 32) * 34;
++                        std::vector<uint8_t> raw_all((size_t)total_N * row_bytes);
++                        size_t row_off = 0;
++                        auto load_raw_rows = [&](const std::string& tname, int nrows) -> bool {
++                            auto tit = impl_->gguf.tensors.find(tname);
++                            if (tit == impl_->gguf.tensors.end()) { err = "missing " + tname; return false; }
++                            size_t nb = (size_t)nrows * row_bytes;
++                            if (!impl_->gguf.read_raw_slice(tit->second, 0, nb, raw_all.data() + row_off * row_bytes, err)) return false;
++                            row_off += (size_t)nrows;
++                            return true;
++                        };
++                        auto load_unperm_q8 = [&](const std::string& tname, int nrows, int n_h, int d_per_h) -> bool {
++                            auto tit = impl_->gguf.tensors.find(tname);
++                            if (tit == impl_->gguf.tensors.end()) { err = "missing " + tname; return false; }
++                            std::vector<uint8_t> raw_u((size_t)nrows * row_bytes);
++                            if (!impl_->gguf.read_raw_slice(tit->second, 0, (size_t)nrows * row_bytes, raw_u.data(), err)) return false;
++                            const size_t block_bytes = (size_t)d_per_h * row_bytes;
++                            for (int h = 0; h < n_h; ++h)
++                                for (int u = 0; u < hh; ++u) {
++                                    size_t src = ((size_t)u * n_h + h) * block_bytes;
++                                    size_t dst = row_off * row_bytes + ((size_t)h * hh + u) * block_bytes;
++                                    std::memcpy(raw_all.data() + dst, raw_u.data() + src, block_bytes);
++                                }
++                            row_off += (size_t)nrows;
++                            return true;
++                        };
++                        if (!load_raw_rows(bp + ".attn_q.weight", cfg_.gdp_q_dim())) return false;
++                        if (!load_unperm_q8(bp + ".attn_k.weight", cfg_.gdp_k_dim(), nkh, cfg_.gdp_qk_head_dim)) return false;
++                        if (!load_unperm_q8(bp + ".attn_v.weight", cfg_.gdp_v_dim(), nh, cfg_.gdp_v_head_dim)) return false;
++                        if (!load_raw_rows(bp + ".attn_gate.weight", cfg_.gdp_o_dim())) return false;
++                        if (!load_raw_rows(bp + ".ssm_alpha.weight", nh)) return false;
++                        if (!load_unperm_q8(bp + ".ssm_beta.weight", nh * hh, nh, 1)) return false;
++                        bw.gdp.w_fused_in = NcLinearWeight{};
++                        bw.gdp.w_fused_in.N = total_N;
++                        bw.gdp.w_fused_in.K = H;
++                        bw.gdp.w_fused_in.is_fp8 = false;
++                        bw.gdp.w_fused_in.stored_q8_0 = true;
++                        g.max_linear_elems = std::max(g.max_linear_elems, (size_t)total_N * (size_t)H);
++                        g.max_linear_io    = std::max(g.max_linear_io, (size_t)(total_N + H));
++                        std::vector<uint8_t> packed((size_t)total_N * Impl::q8_packed_row_bytes((size_t)H));
++                        Impl::repack_q8_rows(raw_all.data(), total_N, H, packed.data());
++                        bw.gdp.w_fused_in.q8w = g.dev_alloc<uint8_t>(packed.size(), err);
++                        if (!bw.gdp.w_fused_in.q8w) return false;
++                        NC_CUDA_CHECK(cudaMemcpy(bw.gdp.w_fused_in.q8w, packed.data(), packed.size(), cudaMemcpyHostToDevice));
++                        bw.gdp.has_fused_in = true;
++                    } else {
+                     std::vector<uint16_t> buf((size_t)total_N * (size_t)H);
+                     size_t off = 0;
+                     auto load_row_chunk = [&](const std::string& tname, int nrows) -> bool {
+@@ -2016,6 +2283,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                     g.max_linear_io    = std::max(g.max_linear_io, (size_t)(total_N + H));
+                     if (!impl_->upload_dense_bf16_vec(g, buf, (size_t)total_N * (size_t)H, bw.gdp.w_fused_in, err)) return false;
+                     bw.gdp.has_fused_in = true;
++                    }
+                 }
+                 const size_t dq4 = (size_t)cfg_.gdp_q_dim() * 4;
+                 const size_t dk4 = (size_t)cfg_.gdp_k_dim() * 4;
+@@ -2202,6 +2470,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                     if (!impl_->upload_bf16(gl, bp + ".attn_norm.weight", H, m.attn_norm, err)) return false;
+                     if (!impl_->load_dsa(gl, bp, cfg_, m.dsa, err)) return false;
+                     if (!impl_->upload_bf16(gl, bp + ".ffn_norm.weight", H, m.ffn_norm, err)) return false;
++                    m.moe.moe_idx = cfg_.num_moe_layers;
+                     if (!impl_->load_moe_dense_only(gl, bp, cfg_, false, m.moe, err)) return false;
+                     mtp_head_loaded = true;
+                 }
+@@ -2213,6 +2482,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+                 if (!impl_->upload_bf16(gl, "mtp_layers.0.attention_norm.weight", H, m.attn_norm, err)) return false;
+                 if (!impl_->load_dsa(gl, "mtp_layers.0.attention", cfg_, m.dsa, err)) return false;
+                 if (!impl_->upload_bf16(gl, "mtp_layers.0.ffn_norm.weight", H, m.ffn_norm, err)) return false;
++                m.moe.moe_idx = cfg_.num_moe_layers;
+                 if (!impl_->load_moe_dense_only(gl, "mtp_layers.0", cfg_, false, m.moe, err)) return false;
+                 mtp_head_loaded = true;
+             }
+@@ -2353,8 +2623,9 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+             avail_b = std::min(avail_b, cap_b);
+         }
+         int slots_per_layer = 0;
++        const size_t expert_slot_bytes = impl_->sk_sidecar ? impl_->sk_blob_bytes : impl_->eb.total();
+         if (!gpu_moes.empty()) {
+-            slots_per_layer = (int)(avail_b / ((size_t)gpu_moes.size() * impl_->eb.total()));
++            slots_per_layer = (int)(avail_b / ((size_t)gpu_moes.size() * expert_slot_bytes));
+             slots_per_layer = std::min(slots_per_layer, cfg_.num_experts);
+         }
+         placement_.vram_slots_per_moe[(size_t)gi] = slots_per_layer;
+@@ -2370,7 +2641,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+             total_vram_exp += mp->vram_slots;
+             total_peer_exp += mp->peer_vram_slots;
+             total_ram_bytes += mp->host_arena_bytes;
+-            placement_.expert_vram_gib[(size_t)gi] += (double)((size_t)mp->vram_slots * impl_->eb.total()) / (1024.0 * 1024.0 * 1024.0);
++            placement_.expert_vram_gib[(size_t)gi] += (double)((size_t)mp->vram_slots * expert_slot_bytes) / (1024.0 * 1024.0 * 1024.0);
+             placement_.peer_expert_vram_gib += (double)((size_t)mp->peer_vram_slots * impl_->eb.total()) / (1024.0 * 1024.0 * 1024.0);
+         }
+     }
+diff --git a/engine/src/nemochonk/nc_gguf.hpp b/engine/src/nemochonk/nc_gguf.hpp
+index 4acd9610c..10bbf32cb 100644
+--- a/engine/src/nemochonk/nc_gguf.hpp
++++ b/engine/src/nemochonk/nc_gguf.hpp
+@@ -416,6 +416,23 @@ public:
+         return tensors.find(name) != tensors.end();
+     }
+ 
++    bool is_q8_0(const std::string& name) const {
++        auto it = tensors.find(name);
++        return it != tensors.end() && it->second.type == GgmlType::Q8_0;
++    }
++
++    bool read_raw(const std::string& name, void* dst, size_t nbytes, std::string& err) const {
++        auto it = tensors.find(name);
++        if (it == tensors.end()) { err = "Missing GGUF tensor: " + name; return false; }
++        const auto& t = it->second;
++        if ((size_t)t.nbytes != nbytes) {
++            err = "GGUF raw size mismatch on " + name + ": got " + std::to_string(t.nbytes) +
++                  " expected " + std::to_string(nbytes);
++            return false;
++        }
++        return read_raw_slice(t, 0, nbytes, dst, err);
++    }
++
+     bool read_raw_slice(const GgufTensorInfo& t, uint64_t byte_off, size_t nbytes, void* dst, std::string& err) const {
+         std::ifstream f(shard_paths[(size_t)t.shard_idx], std::ios::binary);
+         if (!f) { err = "Cannot open shard for " + t.name; return false; }
+diff --git a/engine/src/nemochonk/nc_kernels.cu b/engine/src/nemochonk/nc_kernels.cu
+index 021ebc74b..dca9de6ec 100644
+--- a/engine/src/nemochonk/nc_kernels.cu
++++ b/engine/src/nemochonk/nc_kernels.cu
+@@ -1065,12 +1065,221 @@ void nc_fp16w_linear_f32(cublasHandle_t handle,
+                  C, CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+ }
+ 
++// ---- P100 sm_60: native GGML Q8_0 dense weights, repacked for coalesced warp dot products ----
++// Packed row layout (K % 32 == 0, nblk = K/32):
++//   [ scales: nblk * 2B (fp16), padded to 16B ] [ qs: nblk*32 int8, contiguous ]
++// Rows padded to 16B.  Each lane takes 16 consecutive int8 weights (within one 32-block) and
++// the matching 16 BF16 activations (two uint4 loads); 32 lanes cover 512 weights per iteration.
++__device__ __forceinline__ float q8_packed_scale(const uint8_t* row, int block) {
++    uint16_t bits;
++    memcpy(&bits, row + (size_t)block * 2, 2);
++    __half h;
++    memcpy(&h, &bits, 2);
++    return __half2float(h);
++}
++__device__ __forceinline__ int q8_packed_scale_bytes(int K) {
++    int nblk = K >> 5;
++    return (nblk * 2 + 15) & ~15;
++}
++__device__ __forceinline__ int q8_packed_row_bytes(int K) {
++    int nblk = K >> 5;
++    int sb = (nblk * 2 + 15) & ~15;
++    return sb + nblk * 32;
++}
++
++template <typename OutT>
++__global__ void k_q8w_gemv_m1(const __nv_bfloat16* __restrict__ A,
++                              const uint8_t* __restrict__ W,
++                              OutT* __restrict__ C, int N, int K) {
++    const int warp_in_blk = threadIdx.x >> 5;
++    const int lane        = threadIdx.x & 31;
++    const int row         = blockIdx.x * 4 + warp_in_blk;
++    if (row >= N) return;
++    const int sbytes = q8_packed_scale_bytes(K);
++    const int rbytes = q8_packed_row_bytes(K);
++    const uint8_t* wrow = W + (int64_t)row * rbytes;
++    const int8_t* qs = reinterpret_cast<const int8_t*>(wrow + sbytes);
++    const int nchunks = (K + 511) >> 9;
++    float acc = 0.0f;
++    for (int it = 0; it < nchunks; ++it) {
++        int col = it * 512 + lane * 16;
++        if (col >= K) continue;
++        float d = q8_packed_scale(wrow, col >> 5);
++        uint4 wv = __ldg(reinterpret_cast<const uint4*>(qs + col));
++        const uint4* ap = reinterpret_cast<const uint4*>(A + col);
++        uint4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
++        uint32_t ww[4], aw[8];
++        memcpy(ww, &wv, 16);
++        memcpy(aw, &a0, 16);
++        memcpy(aw + 4, &a1, 16);
++        float part = 0.0f;
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            uint32_t wu = ww[j];
++            float2 x0 = nc_bf162_to_f32x2_dev(aw[2 * j]);
++            float2 x1 = nc_bf162_to_f32x2_dev(aw[2 * j + 1]);
++            part = fmaf((float)(int8_t)(wu & 0xffu), x0.x, part);
++            part = fmaf((float)(int8_t)((wu >> 8) & 0xffu), x0.y, part);
++            part = fmaf((float)(int8_t)((wu >> 16) & 0xffu), x1.x, part);
++            part = fmaf((float)(int8_t)((wu >> 24) & 0xffu), x1.y, part);
++        }
++        acc = fmaf(d, part, acc);
++    }
++    float s = warp_reduce_sum(acc);
++    if (lane == 0) {
++        if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[row] = nc_f32_to_bf16_dev(s);
++        else C[row] = s;
++    }
++}
++
++template <typename OutT>
++__global__ void k_q8w_gemv_vec(const __nv_bfloat16* __restrict__ A,
++                               const uint8_t* __restrict__ W,
++                               OutT* __restrict__ C, int M, int N, int K) {
++    const int warp_in_blk = threadIdx.x >> 5;
++    const int lane        = threadIdx.x & 31;
++    const int row         = blockIdx.x * 4 + warp_in_blk;
++    if (row >= N) return;
++    const int sbytes = q8_packed_scale_bytes(K);
++    const int rbytes = q8_packed_row_bytes(K);
++    const uint8_t* wrow = W + (int64_t)row * rbytes;
++    const int8_t* qs = reinterpret_cast<const int8_t*>(wrow + sbytes);
++    const int nchunks = (K + 511) >> 9;
++    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    for (int it = 0; it < nchunks; ++it) {
++        int col = it * 512 + lane * 16;
++        if (col >= K) continue;
++        float d = q8_packed_scale(wrow, col >> 5);
++        uint4 wv = __ldg(reinterpret_cast<const uint4*>(qs + col));
++        uint32_t ww[4];
++        memcpy(ww, &wv, 16);
++        #pragma unroll
++        for (int m = 0; m < 4; ++m) {
++            if (m >= M) break;
++            const uint4* ap = reinterpret_cast<const uint4*>(A + (int64_t)m * K + col);
++            uint4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
++            uint32_t aw[8];
++            memcpy(aw, &a0, 16);
++            memcpy(aw + 4, &a1, 16);
++            float part = 0.0f;
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                uint32_t wu = ww[j];
++                float2 x0 = nc_bf162_to_f32x2_dev(aw[2 * j]);
++                float2 x1 = nc_bf162_to_f32x2_dev(aw[2 * j + 1]);
++                part = fmaf((float)(int8_t)(wu & 0xffu), x0.x, part);
++                part = fmaf((float)(int8_t)((wu >> 8) & 0xffu), x0.y, part);
++                part = fmaf((float)(int8_t)((wu >> 16) & 0xffu), x1.x, part);
++                part = fmaf((float)(int8_t)((wu >> 24) & 0xffu), x1.y, part);
++            }
++            acc[m] = fmaf(d, part, acc[m]);
++        }
++    }
++    #pragma unroll
++    for (int m = 0; m < 4; ++m) {
++        if (m >= M) break;
++        float s = warp_reduce_sum(acc[m]);
++        if (lane == 0) {
++            if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[(int64_t)m * N + row] = nc_f32_to_bf16_dev(s);
++            else C[(int64_t)m * N + row] = s;
++        }
++    }
++}
++
++__global__ void k_q8w_to_f16_tile(const uint8_t* __restrict__ W, __half* __restrict__ out_f16,
++                                   int row0, int nrows, int K) {
++    int64_t total = (int64_t)nrows * K;
++    int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx >= total) return;
++    int r = (int)(idx / K);
++    int c = (int)(idx % K);
++    int sbytes = q8_packed_scale_bytes(K);
++    int rbytes = q8_packed_row_bytes(K);
++    const uint8_t* wrow = W + (int64_t)(row0 + r) * rbytes;
++    float d = q8_packed_scale(wrow, c >> 5);
++    const int8_t* qs = reinterpret_cast<const int8_t*>(wrow + sbytes);
++    out_f16[idx] = __float2half(d * (float)qs[c]);
++}
++
++__global__ void k_f16_to_bf16_tile(const __half* __restrict__ in, __nv_bfloat16* __restrict__ out,
++                                    int M, int nt, int n0, int N) {
++    int64_t total = (int64_t)M * nt;
++    int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx >= total) return;
++    int m = (int)(idx / nt);
++    int j = (int)(idx % nt);
++    out[(int64_t)m * N + n0 + j] = nc_f32_to_bf16_dev(__half2float(in[idx]));
++}
++
++static void q8w_tiled_gemm(cublasHandle_t handle, const __nv_bfloat16* A, const uint8_t* W,
++                           __nv_bfloat16* C_bf16, float* C_f32, int M, int N, int K,
++                           cudaStream_t stream, __nv_bfloat16* scratch) {
++    const int64_t budget = (int64_t)32 * 1024 * 1024;   // halfs available in scratch
++    int64_t avail = budget - (int64_t)M * K;
++    int tile_n = (avail > 0) ? (int)(avail / (int64_t)(K + M)) : 64;
++    tile_n = std::max(64, std::min(N, std::min(tile_n, 8192)));
++    const int NTILE = tile_n;
++    __half* a_f16 = reinterpret_cast<__half*>(scratch);
++    int64_t na = (int64_t)M * K;
++    k_bf16_to_f16<<<(int)((na + 255) / 256), 256, 0, stream>>>(A, a_f16, na);
++    __half* w_f16 = a_f16 + na;
++    __half* c_f16 = w_f16 + (int64_t)NTILE * K;
++    cublasSetStream(handle, stream);
++    const float alpha = 1.0f, beta = 0.0f;
++    for (int n0 = 0; n0 < N; n0 += NTILE) {
++        int nt = std::min(NTILE, N - n0);
++        int64_t ntile_elems = (int64_t)nt * K;
++        k_q8w_to_f16_tile<<<(int)((ntile_elems + 255) / 256), 256, 0, stream>>>(W, w_f16, n0, nt, K);
++        if (C_f32) {
++            cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, nt, M, K, &alpha,
++                         w_f16, CUDA_R_16F, K, a_f16, CUDA_R_16F, K, &beta,
++                         C_f32 + n0, CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
++        } else {
++            cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, nt, M, K, &alpha,
++                         w_f16, CUDA_R_16F, K, a_f16, CUDA_R_16F, K, &beta,
++                         c_f16, CUDA_R_16F, nt, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
++            int64_t nc = (int64_t)M * nt;
++            k_f16_to_bf16_tile<<<(int)((nc + 255) / 256), 256, 0, stream>>>(c_f16, C_bf16, M, nt, n0, N);
++        }
++    }
++}
++
++void nc_q8w_linear(cublasHandle_t handle, const __nv_bfloat16* A, const uint8_t* W,
++                   __nv_bfloat16* C, int M, int N, int K, cudaStream_t stream,
++                   __nv_bfloat16* scratch) {
++    if (M == 1 && (K & 31) == 0) {
++        k_q8w_gemv_m1<__nv_bfloat16><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, N, K);
++        return;
++    }
++    if (M <= 4 && (K & 31) == 0) {
++        k_q8w_gemv_vec<__nv_bfloat16><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, M, N, K);
++        return;
++    }
++    q8w_tiled_gemm(handle, A, W, C, nullptr, M, N, K, stream, scratch);
++}
++
++void nc_q8w_linear_f32(cublasHandle_t handle, const __nv_bfloat16* A, const uint8_t* W,
++                       float* C, int M, int N, int K, cudaStream_t stream,
++                       __nv_bfloat16* scratch) {
++    if (M == 1 && (K & 31) == 0) {
++        k_q8w_gemv_m1<float><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, N, K);
++        return;
++    }
++    if (M <= 4 && (K & 31) == 0) {
++        k_q8w_gemv_vec<float><<<(N + 3) / 4, 128, 0, stream>>>(A, W, C, M, N, K);
++        return;
++    }
++    q8w_tiled_gemm(handle, A, W, nullptr, C, M, N, K, stream, scratch);
++}
++
+ void nc_linear(cublasHandle_t handle,
+                const __nv_bfloat16* A, const NcLinearWeight& W,
+                __nv_bfloat16* C, int M,
+                __nv_bfloat16* scratch, cudaStream_t stream) {
+     if (!W.is_fp8) {
+-        if (W.stored_fp16) {
++        if (W.stored_q8_0) {
++            nc_q8w_linear(handle, A, W.q8w, C, M, W.N, W.K, stream, scratch);
++        } else if (W.stored_fp16) {
+             nc_fp16w_linear(handle, A, reinterpret_cast<const __half*>(W.bf16), C, M, W.N, W.K, stream, scratch);
+         } else {
+             nc_bf16_linear(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
+@@ -1110,7 +1319,9 @@ void nc_linear_f32(cublasHandle_t handle,
+                    float* C, int M,
+                    __nv_bfloat16* scratch, cudaStream_t stream) {
+     if (!W.is_fp8) {
+-        if (W.stored_fp16) {
++        if (W.stored_q8_0) {
++            nc_q8w_linear_f32(handle, A, W.q8w, C, M, W.N, W.K, stream, scratch);
++        } else if (W.stored_fp16) {
+             nc_fp16w_linear_f32(handle, A, reinterpret_cast<const __half*>(W.bf16), C, M, W.N, W.K, stream, scratch);
+         } else {
+             nc_bf16_linear_f32(handle, A, W.bf16, C, M, W.N, W.K, stream, scratch);
+@@ -2106,6 +2317,178 @@ void nc_sk_gemv_gpu(const uint8_t* weights, int sk_bits,
+     else                   k_sk_gemv_dp4a<2><<<blocks, 128, 0, stream>>>(weights, x_q8, out, nrows, ncols);
+ }
+ 
++// ---- Grouped S_K MoE expert kernels (decode + prefill up to 8 tokens/expert) ----
++template <int SK_BITS>
++__device__ __forceinline__ void sk_load_w4(const uint8_t* __restrict__ blk, int lane,
++                                           float& eff_out, int& w4_0, int& w4_1) {
++    constexpr int SB_BYTES = (SK_BITS == 4) ? 134 : (SK_BITS == 3 ? 102 : 70);
++    (void)SB_BYTES;
++    __half D_h;
++    memcpy(&D_h, blk, 2);
++    const float D = __half2float(D_h);
++    const uint8_t* u  = blk + 2;
++    const uint8_t* pl = blk + 6;
++    const int g    = lane >> 3;
++    const int in_g = (lane & 7) << 3;
++    eff_out = D * ((float)u[g] * (1.0f / 255.0f));
++    if constexpr (SK_BITS == 4) {
++        const int bo = g * 32 + (in_g >> 1);
++        uint8_t b0 = pl[bo + 0], b1 = pl[bo + 1], b2 = pl[bo + 2], b3 = pl[bo + 3];
++        w4_0 = (int)(b0 & 0x0F) | ((int)(b0 >> 4) << 8) | ((int)(b1 & 0x0F) << 16) | ((int)(b1 >> 4) << 24);
++        w4_1 = (int)(b2 & 0x0F) | ((int)(b2 >> 4) << 8) | ((int)(b3 & 0x0F) << 16) | ((int)(b3 >> 4) << 24);
++    } else if constexpr (SK_BITS == 2) {
++        const int bo = g * 16 + (in_g >> 2);
++        uint8_t b0 = pl[bo + 0], b1 = pl[bo + 1];
++        w4_0 = (int)(b0 & 3) | ((int)((b0 >> 2) & 3) << 8) | ((int)((b0 >> 4) & 3) << 16) | ((int)(b0 >> 6) << 24);
++        w4_1 = (int)(b1 & 3) | ((int)((b1 >> 2) & 3) << 8) | ((int)((b1 >> 4) & 3) << 16) | ((int)(b1 >> 6) << 24);
++    } else {
++        const int bo = g * 16 + (in_g >> 2);
++        uint8_t b0 = pl[bo + 0], b1 = pl[bo + 1];
++        uint8_t hb = pl[64 + g * 8 + (in_g >> 3)];
++        w4_0 = (int)((b0 & 3)        | (((hb >> 0) & 1) << 2))
++             | ((int)(((b0 >> 2) & 3) | (((hb >> 1) & 1) << 2)) << 8)
++             | ((int)(((b0 >> 4) & 3) | (((hb >> 2) & 1) << 2)) << 16)
++             | ((int)((b0 >> 6)       | (((hb >> 3) & 1) << 2)) << 24);
++        w4_1 = (int)((b1 & 3)        | (((hb >> 4) & 1) << 2))
++             | ((int)(((b1 >> 2) & 3) | (((hb >> 5) & 1) << 2)) << 8)
++             | ((int)(((b1 >> 4) & 3) | (((hb >> 6) & 1) << 2)) << 16)
++             | ((int)((b1 >> 6)       | (((hb >> 7) & 1) << 2)) << 24);
++    }
++}
++
++template <int SK_BITS>
++__global__ void k_sk_moe_w1_grouped(const NcBlockQ8_1_G64* __restrict__ xq_lat,
++                                    const NcSkGroup* __restrict__ groups,
++                                    float* __restrict__ inter,
++                                    int n_groups, int inter_dim, int latent_dim) {
++    const int row_blocks = (inter_dim + 3) >> 2;
++    const int gb = blockIdx.x / row_blocks;
++    if (gb >= n_groups) return;
++    const int row = (blockIdx.x % row_blocks) * 4 + (threadIdx.x >> 5);
++    if (row >= inter_dim) return;
++    const NcSkGroup& grp = groups[gb];
++    const int lane = threadIdx.x & 31;
++    const int g = lane >> 3;
++    const int in_g = (lane & 7) << 3;
++    const int n_sb = latent_dim >> 8;
++    const int x_stride = latent_dim >> 6;
++    const int cnt = grp.count;
++    constexpr int SB_BYTES = (SK_BITS == 4) ? 134 : (SK_BITS == 3 ? 102 : 70);
++    constexpr float HALF_OFF = (SK_BITS == 4) ? 7.5f : (SK_BITS == 3 ? 3.5f : 1.5f);
++    float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++    for (int s = 0; s < n_sb; ++s) {
++        const uint8_t* blk = grp.w1 + ((int64_t)row * n_sb + s) * SB_BYTES;
++        float eff; int w4_0, w4_1;
++        sk_load_w4<SK_BITS>(blk, lane, eff, w4_0, w4_1);
++        #pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            if (j >= cnt) break;
++            const int tok = grp.tok_idx[j];
++            const NcBlockQ8_1_G64& xb = xq_lat[(int64_t)tok * x_stride + s * 4 + g];
++            int x4_0, x4_1;
++            memcpy(&x4_0, xb.qs + in_g + 0, 4);
++            memcpy(&x4_1, xb.qs + in_g + 4, 4);
++            int isum = STRATA_DP4A(w4_0, x4_0, 0);
++            isum     = STRATA_DP4A(w4_1, x4_1, isum);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 4);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 2);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 1);
++            if ((lane & 7) == 0) acc[j] += eff * (xb.d * (float)isum - HALF_OFF * xb.s);
++        }
++    }
++    #pragma unroll
++    for (int j = 0; j < 8; ++j) {
++        if (j >= cnt) break;
++        acc[j] += __shfl_xor_sync(0xFFFFFFFFu, acc[j], 8);
++        acc[j] += __shfl_xor_sync(0xFFFFFFFFu, acc[j], 16);
++        if (lane == 0) inter[(int64_t)(grp.task_offset + j) * inter_dim + row] = acc[j];
++    }
++}
++
++template <int SK_BITS>
++__global__ void k_sk_moe_w2_grouped(const NcBlockQ8_1_G64* __restrict__ xq_inter,
++                                    const NcSkGroup* __restrict__ groups,
++                                    float* __restrict__ latent_accum,
++                                    int n_groups, int latent_dim, int inter_dim) {
++    const int row_blocks = (latent_dim + 3) >> 2;
++    const int gb = blockIdx.x / row_blocks;
++    if (gb >= n_groups) return;
++    const int row = (blockIdx.x % row_blocks) * 4 + (threadIdx.x >> 5);
++    if (row >= latent_dim) return;
++    const NcSkGroup& grp = groups[gb];
++    const int lane = threadIdx.x & 31;
++    const int g = lane >> 3;
++    const int in_g = (lane & 7) << 3;
++    const int n_sb = inter_dim >> 8;
++    const int x_stride = inter_dim >> 6;
++    const int cnt = grp.count;
++    constexpr int SB_BYTES = (SK_BITS == 4) ? 134 : (SK_BITS == 3 ? 102 : 70);
++    constexpr float HALF_OFF = (SK_BITS == 4) ? 7.5f : (SK_BITS == 3 ? 3.5f : 1.5f);
++    float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++    for (int s = 0; s < n_sb; ++s) {
++        const uint8_t* blk = grp.w2 + ((int64_t)row * n_sb + s) * SB_BYTES;
++        float eff; int w4_0, w4_1;
++        sk_load_w4<SK_BITS>(blk, lane, eff, w4_0, w4_1);
++        #pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            if (j >= cnt) break;
++            const NcBlockQ8_1_G64& xb = xq_inter[(int64_t)(grp.task_offset + j) * x_stride + s * 4 + g];
++            int x4_0, x4_1;
++            memcpy(&x4_0, xb.qs + in_g + 0, 4);
++            memcpy(&x4_1, xb.qs + in_g + 4, 4);
++            int isum = STRATA_DP4A(w4_0, x4_0, 0);
++            isum     = STRATA_DP4A(w4_1, x4_1, isum);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 4);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 2);
++            isum += __shfl_xor_sync(0xFFFFFFFFu, isum, 1);
++            if ((lane & 7) == 0) acc[j] += eff * (xb.d * (float)isum - HALF_OFF * xb.s);
++        }
++    }
++    #pragma unroll
++    for (int j = 0; j < 8; ++j) {
++        if (j >= cnt) break;
++        acc[j] += __shfl_xor_sync(0xFFFFFFFFu, acc[j], 8);
++        acc[j] += __shfl_xor_sync(0xFFFFFFFFu, acc[j], 16);
++        if (lane == 0) {
++            int tok = grp.tok_idx[j];
++            atomicAdd(&latent_accum[(int64_t)tok * latent_dim + row], acc[j] * grp.wt[j]);
++        }
++    }
++}
++
++__global__ void k_clamped_relu2_f32_bf16(float* __restrict__ x, int64_t n, float clamp_scale, float inv_clamp) {
++    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= n) return;
++    float v = x[i];
++    float c = (v <= 0.0f) ? 0.0f : clamp_scale * tanhf(v * inv_clamp);
++    c = nc_bf16_to_f32_dev(nc_f32_to_bf16_dev(c));
++    x[i] = c > 0.0f ? nc_bf16_to_f32_dev(nc_f32_to_bf16_dev(c * c)) : 0.0f;
++}
++
++void nc_clamped_relu2_f32_bf16(float* x, int64_t n, float clamp_scale, cudaStream_t stream) {
++    k_clamped_relu2_f32_bf16<<<(int)((n + 255) / 256), 256, 0, stream>>>(x, n, clamp_scale, 1.0f / clamp_scale);
++}
++
++void nc_sk_moe_w1_grouped(const NcBlockQ8_1_G64* xq_lat, const NcSkGroup* groups,
++                          float* inter, int n_groups, int inter_dim, int latent_dim,
++                          int sk_bits, cudaStream_t stream) {
++    const int row_blocks = (inter_dim + 3) >> 2;
++    const int grid = n_groups * row_blocks;
++    if (sk_bits == 2) k_sk_moe_w1_grouped<2><<<grid, 128, 0, stream>>>(xq_lat, groups, inter, n_groups, inter_dim, latent_dim);
++    else if (sk_bits == 3) k_sk_moe_w1_grouped<3><<<grid, 128, 0, stream>>>(xq_lat, groups, inter, n_groups, inter_dim, latent_dim);
++    else k_sk_moe_w1_grouped<4><<<grid, 128, 0, stream>>>(xq_lat, groups, inter, n_groups, inter_dim, latent_dim);
++}
++
++void nc_sk_moe_w2_grouped(const NcBlockQ8_1_G64* xq_inter, const NcSkGroup* groups,
++                          float* latent_accum, int n_groups, int latent_dim, int inter_dim,
++                          int sk_bits, cudaStream_t stream) {
++    const int row_blocks = (latent_dim + 3) >> 2;
++    const int grid = n_groups * row_blocks;
++    if (sk_bits == 2) k_sk_moe_w2_grouped<2><<<grid, 128, 0, stream>>>(xq_inter, groups, latent_accum, n_groups, latent_dim, inter_dim);
++    else if (sk_bits == 3) k_sk_moe_w2_grouped<3><<<grid, 128, 0, stream>>>(xq_inter, groups, latent_accum, n_groups, latent_dim, inter_dim);
++    else k_sk_moe_w2_grouped<4><<<grid, 128, 0, stream>>>(xq_inter, groups, latent_accum, n_groups, latent_dim, inter_dim);
++}
++
+ // ============================================================================
+ // 7. Fast GPU Argmax over FP32 logits [V=262144]
+ // ============================================================================
+diff --git a/engine/src/nemochonk/nc_kernels.cuh b/engine/src/nemochonk/nc_kernels.cuh
+index f61ffaa33..37b2adf1c 100644
+--- a/engine/src/nemochonk/nc_kernels.cuh
++++ b/engine/src/nemochonk/nc_kernels.cuh
+@@ -88,6 +88,8 @@ struct NcLinearWeight {
+     int            K    = 0;
+     bool           is_fp8 = false;
+     bool           stored_fp16 = false; // sm_60: bf16 buffer actually holds IEEE fp16 bits (range-safe weights)
++    bool           stored_q8_0 = false; // sm_60: q8w holds native GGML Q8_0 [N, K/32] x 34B blocks
++    uint8_t*       q8w = nullptr;
+ };
+ 
+ // Dispatch BF16 or FP8-E4M3 block-32 linear (scratch needed when (is_fp8 || sm_75) && M>4)
+@@ -104,6 +106,10 @@ void nc_fp16w_linear(cublasHandle_t handle, const __nv_bfloat16* A, const __half
+                      __nv_bfloat16* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
+ void nc_fp16w_linear_f32(cublasHandle_t handle, const __nv_bfloat16* A, const __half* W,
+                          float* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
++void nc_q8w_linear(cublasHandle_t handle, const __nv_bfloat16* A, const uint8_t* W,
++                   __nv_bfloat16* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
++void nc_q8w_linear_f32(cublasHandle_t handle, const __nv_bfloat16* A, const uint8_t* W,
++                       float* C, int M, int N, int K, cudaStream_t stream, __nv_bfloat16* scratch);
+ 
+ // ---- GDP (Gated Delta Product, num_householder=3, conv_k=4, mamba2 output gate) ----
+ void nc_gdp_conv1d_silu(const __nv_bfloat16* in, __nv_bfloat16* out,
+@@ -197,6 +203,23 @@ void nc_sk_gemv_gpu(const uint8_t* weights, int sk_bits,
+                     const NcBlockQ8_1_G64* x_q8, float* out,
+                     int nrows, int ncols, cudaStream_t stream);
+ 
++// Grouped S_K MoE expert kernels (up to 8 tokens per expert; S2_K/S3_K/S4_K).
++struct NcSkGroup {
++    const uint8_t* w1;
++    const uint8_t* w2;
++    int task_offset;
++    int count;
++    int tok_idx[8];
++    float wt[8];
++};
++void nc_sk_moe_w1_grouped(const NcBlockQ8_1_G64* xq_lat, const NcSkGroup* groups,
++                          float* inter, int n_groups, int inter_dim, int latent_dim,
++                          int sk_bits, cudaStream_t stream);
++void nc_sk_moe_w2_grouped(const NcBlockQ8_1_G64* xq_inter, const NcSkGroup* groups,
++                          float* latent_accum, int n_groups, int latent_dim, int inter_dim,
++                          int sk_bits, cudaStream_t stream);
++void nc_clamped_relu2_f32_bf16(float* x, int64_t n, float clamp_scale, cudaStream_t stream);
++
+ // Fast GPU argmax for greedy decoding
+ void nc_argmax_f32(const float* logits, int V, int32_t* d_out_id, float* d_out_val, cudaStream_t stream);
+ 
+diff --git a/engine/src/nemochonk/nc_quant_experts.cpp b/engine/src/nemochonk/nc_quant_experts.cpp
+new file mode 100644
+index 000000000..40ae34a3f
+--- /dev/null
++++ b/engine/src/nemochonk/nc_quant_experts.cpp
+@@ -0,0 +1,271 @@
++// nc_quant_experts.cpp — offline CPU converter: NemoChonk GGUF MXFP4 routed experts -> Strata S_K sidecar.
++// Usage: nc-quant-experts --gguf FIRST_SHARD.gguf --out experts-s2k.bin [--layers 29] [--bits 2|3|4] [--threads N]
++// Sidecar layout (little-endian):
++//   Header (4096 B): magic "NCSKEX01", version=1, layers=29 (28 trunk + MTP), experts=512,
++//                    latent=768, inter=4096, code=bits (2/3/4 = S2_K/S3_K/S4_K), bits, w1_rows=4096, w2_rows=768,
++//                    blob_bytes, data_offset=4096, reserved
++//   Data at 4096: for each layer moe_idx 0..27 (GGUF block order) then MTP row 28:
++//                 for each expert e 0..511: w1 S_K rows [inter][latent] then w2 S_K rows [latent][inter].
++#include "nc_gguf.hpp"
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fcntl.h>
++#include <string>
++#include <sys/stat.h>
++#include <thread>
++#include <unistd.h>
++#include <vector>
++
++using namespace strata::nemochonk;
++
++static uint16_t f32_to_fp16(float f) {
++    uint32_t x; std::memcpy(&x, &f, 4);
++    uint32_t sign = (x >> 16) & 0x8000u;
++    int32_t exp = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
++    uint32_t mant = x & 0x7FFFFFu;
++    if (exp <= 0) {
++        if (exp < -10) return (uint16_t)sign;
++        mant = (mant | 0x800000u) >> (1 - exp);
++        return (uint16_t)(sign | ((mant + 0x1000u) >> 13));
++    }
++    if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
++    return (uint16_t)(sign | ((uint32_t)exp << 10) | ((mant + 0x1000u) >> 13));
++}
++static float fp16_to_f32(uint16_t h) {
++    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
++    uint32_t exp = (h >> 10) & 0x1Fu;
++    uint32_t mant = h & 0x3FFu;
++    uint32_t bits;
++    if (exp == 0) {
++        if (mant == 0) bits = sign;
++        else { exp = 127 - 14; while (!(mant & 0x400u)) { mant <<= 1; --exp; } mant &= 0x3FFu; bits = sign | (exp << 23) | (mant << 13); }
++    } else if (exp == 31) bits = sign | 0x7F800000u | (mant << 13);
++    else bits = sign | ((exp + 127 - 15) << 23) | (mant << 13);
++    float f; std::memcpy(&f, &bits, 4); return f;
++}
++
++static size_t sk_sb_bytes(int bits) { return (bits == 4) ? 134 : (bits == 3 ? 102 : 70); }
++
++// Encode one row of n (n % 256 == 0) floats as S_K superblocks (S2_K 70B, S3_K 102B, S4_K 134B).
++static void encode_sk_row(const float* row, size_t n, int bits, uint8_t* dst) {
++    const size_t sb_bytes = sk_sb_bytes(bits);
++    const size_t n_sb = n / 256;
++    const int maxq = (1 << bits) - 1;
++    const float half = (float)maxq * 0.5f;
++    for (size_t s = 0; s < n_sb; ++s) {
++        const float* w = row + s * 256;
++        uint8_t* d = dst + s * sb_bytes;
++        float scl[4] = {0, 0, 0, 0}, dmax = 0.0f;
++        for (int g = 0; g < 4; ++g) {
++            const float* wg = w + g * 64;
++            float amax = 0.0f;
++            for (int j = 0; j < 64; ++j) {
++                float a = std::fabs(wg[j]);
++                if (a > amax) amax = a;
++            }
++            scl[g] = amax / half;
++            if (scl[g] > dmax) dmax = scl[g];
++        }
++        uint16_t d_bits = f32_to_fp16(dmax);
++        float D = fp16_to_f32(d_bits);
++        if (!(D > 0.0f)) { std::memset(d, 0, sb_bytes); continue; }
++        std::memcpy(d, &d_bits, 2);
++        for (int g = 0; g < 4; ++g) {
++            int ug = (int)std::lround(scl[g] * (255.0f / D));
++            if (scl[g] > 0.0f && ug < 1) ug = 1;
++            if (ug > 255) ug = 255;
++            d[2 + g] = (uint8_t)ug;
++        }
++        uint8_t* pl = d + 6;
++        std::memset(pl, 0, sb_bytes - 6);
++        for (int g = 0; g < 4; ++g) {
++            float eff = D * ((float)d[2 + g] / 255.0f);
++            float inv = (eff > 0.0f) ? (1.0f / eff) : 0.0f;
++            for (int j = 0; j < 64; ++j) {
++                int q = (int)std::lround(w[g * 64 + j] * inv + half);
++                q = std::max(0, std::min(maxq, q));
++                int idx = g * 64 + j;
++                if (bits == 2) {
++                    pl[idx >> 2] |= (uint8_t)(q << (2 * (idx & 3)));
++                } else if (bits == 3) {
++                    pl[idx >> 2] |= (uint8_t)((q & 3) << (2 * (idx & 3)));
++                    if (q & 4) pl[64 + (idx >> 3)] |= (uint8_t)(1u << (idx & 7));
++                } else {
++                    pl[idx >> 1] |= (uint8_t)(q << (4 * (idx & 1)));
++                }
++            }
++        }
++    }
++}
++
++static void decode_sk_row(const uint8_t* raw, int bits, float* out, size_t n) {
++    const size_t sb_bytes = sk_sb_bytes(bits);
++    const size_t n_sb = n / 256;
++    const int maxq = (1 << bits) - 1;
++    const float half = (float)maxq * 0.5f;
++    for (size_t s = 0; s < n_sb; ++s) {
++        const uint8_t* d = raw + s * sb_bytes;
++        uint16_t db; std::memcpy(&db, d, 2);
++        float D = fp16_to_f32(db);
++        const uint8_t* pl = d + 6;
++        for (int g = 0; g < 4; ++g) {
++            float eff = D * ((float)d[2 + g] / 255.0f);
++            for (int j = 0; j < 64; ++j) {
++                int idx = g * 64 + j;
++                int q;
++                if (bits == 2) {
++                    q = (pl[idx >> 2] >> (2 * (idx & 3))) & 3;
++                } else if (bits == 3) {
++                    q = (pl[idx >> 2] >> (2 * (idx & 3))) & 3;
++                    q |= ((pl[64 + (idx >> 3)] >> (idx & 7)) & 1) << 2;
++                } else {
++                    q = (pl[idx >> 1] >> (4 * (idx & 1))) & 15;
++                }
++                out[s * 256 + idx] = ((float)q - half) * eff;
++            }
++        }
++    }
++}
++
++int main(int argc, char** argv) {
++    std::string gguf_path, out_path;
++    int bits = 2, nthreads = 0, max_layers = 29;
++    for (int i = 1; i < argc; ++i) {
++        std::string a = argv[i];
++        auto nx = [&]() { if (i + 1 >= argc) { std::fprintf(stderr, "missing value for %s\n", a.c_str()); std::exit(2); } return std::string(argv[++i]); };
++        if (a == "--gguf") gguf_path = nx();
++        else if (a == "--out") out_path = nx();
++        else if (a == "--bits") bits = std::atoi(nx().c_str());
++        else if (a == "--threads") nthreads = std::atoi(nx().c_str());
++        else if (a == "--layers") max_layers = std::atoi(nx().c_str());
++        else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
++    }
++    if (gguf_path.empty() || out_path.empty()) {
++        std::fprintf(stderr, "usage: nc-quant-experts --gguf FIRST_SHARD.gguf --out FILE [--bits 2|3|4] [--threads N] [--layers N]\n");
++        return 2;
++    }
++    if (bits < 2 || bits > 4) { std::fprintf(stderr, "--bits must be 2, 3 or 4 (S2_K/S3_K/S4_K)\n"); return 2; }
++    GgufDir gg;
++    std::string err;
++    auto t0 = std::chrono::steady_clock::now();
++    if (!gg.open(gguf_path, err)) { std::fprintf(stderr, "gguf open: %s\n", err.c_str()); return 1; }
++    const int L = gg.cfg.expert_latent_dim, I = gg.cfg.expert_hidden_dim, E = gg.cfg.num_experts;
++    std::vector<std::string> prefixes;
++    for (const auto& b : gg.cfg.blocks) {
++        if (b.ffn == FfnKind::MOE) prefixes.push_back("blk." + std::to_string(b.block_idx));
++    }
++    const int trunk_layers = (int)prefixes.size();
++    if (gg.cfg.has_mtp && !gg.cfg.mtp_prefix.empty()) prefixes.push_back(gg.cfg.mtp_prefix);
++    const int layers = std::min((int)prefixes.size(), max_layers);
++    const size_t sb = sk_sb_bytes(bits);
++    const size_t w1_bytes = (size_t)I * (size_t)(L / 256) * sb;
++    const size_t w2_bytes = (size_t)L * (size_t)(I / 256) * sb;
++    const size_t blob_bytes = w1_bytes + w2_bytes;
++    const size_t data_off = 4096;
++    const size_t total_bytes = data_off + (size_t)layers * (size_t)E * blob_bytes;
++    if (nthreads <= 0) nthreads = std::min(16, std::max(1, (int)std::thread::hardware_concurrency() - 2));
++    std::fprintf(stderr, "nc-quant-experts: %d layers (%d trunk + %d MTP), %d experts, L=%d I=%d, S%d_K blob=%zu B, total %.2f GiB, %d threads\n",
++                 layers, trunk_layers, layers - trunk_layers, E, L, I, bits, blob_bytes, total_bytes / 1073741824.0, nthreads);
++
++    int ofd = ::open(out_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
++    if (ofd < 0) { std::perror("open out"); return 1; }
++    if (::ftruncate(ofd, (off_t)total_bytes) != 0) { std::perror("ftruncate"); return 1; }
++    // header
++    std::vector<uint8_t> hdr(data_off, 0);
++    std::memcpy(hdr.data(), "NCSKEX01", 8);
++    auto put32 = [&](size_t off, uint32_t v) { std::memcpy(hdr.data() + off, &v, 4); };
++    auto put64 = [&](size_t off, uint64_t v) { std::memcpy(hdr.data() + off, &v, 8); };
++    put32(8, 1); put32(12, (uint32_t)layers); put32(16, (uint32_t)E); put32(20, (uint32_t)L);
++    put32(24, (uint32_t)I); put32(28, (uint32_t)bits); put32(32, (uint32_t)bits); put32(36, (uint32_t)I); put32(40, (uint32_t)L);
++    put64(48, blob_bytes); put64(56, data_off);
++    if (::pwrite(ofd, hdr.data(), data_off, 0) != (ssize_t)data_off) { std::perror("pwrite header"); return 1; }
++
++    // open source shard fds
++    std::vector<int> sfds;
++    for (const auto& p : gg.shard_paths) { int fd = ::open(p.c_str(), O_RDONLY); if (fd < 0) { std::perror("open shard"); return 1; } sfds.push_back(fd); }
++
++    std::atomic<int> next_job{0}, done{0};
++    std::atomic<int> failed{0};
++    const int njobs = layers * E;
++    auto worker = [&]() {
++        std::vector<uint8_t> raw(2 * 1024 * 1024);
++        std::vector<float> f32((size_t)std::max((size_t)I * L, (size_t)L * I));
++        std::vector<uint8_t> outblob(blob_bytes);
++        for (;;) {
++            int ji = next_job.fetch_add(1);
++            if (ji >= njobs) break;
++            int layer = ji / E, e = ji % E;
++            const std::string& pref = prefixes[(size_t)layer];
++            const std::string up_name = pref + ".ffn_up_exps.weight";
++            const std::string dn_name = pref + ".ffn_down_exps.weight";
++            auto itu = gg.tensors.find(up_name), itd = gg.tensors.find(dn_name);
++            if (itu == gg.tensors.end() || itd == gg.tensors.end() || itu->second.type != GgmlType::MXFP4 || itd->second.type != GgmlType::MXFP4) {
++                std::fprintf(stderr, "expert %s missing/unsupported type\n", up_name.c_str());
++                failed++; break;
++            }
++            const size_t raw_w1 = (size_t)I * (size_t)L / 32 * 17;
++            const size_t raw_w2 = (size_t)L * (size_t)I / 32 * 17;
++            size_t need_raw = std::max(raw_w1, raw_w2);
++            if (raw.size() < need_raw) raw.resize(need_raw);
++            auto read_expert = [&](const GgufTensorInfo& ti, int ex, size_t nbytes, std::vector<uint8_t>& dst) -> bool {
++                uint64_t off = ti.file_offset + (uint64_t)ex * nbytes;
++                ssize_t got = ::pread(sfds[(size_t)ti.shard_idx], dst.data(), nbytes, (off_t)off);
++                return got == (ssize_t)nbytes;
++            };
++            if (!read_expert(itu->second, e, raw_w1, raw)) {
++                std::fprintf(stderr, "read failed %s w1 expert %d\n", pref.c_str(), e);
++                failed++; break;
++            }
++            // w1: rows=I, cols=L; encode row by row
++            GgufDir::dequant_to_f32(GgmlType::MXFP4, raw.data(), (int64_t)I * L, f32.data());
++            for (int r = 0; r < I; ++r) encode_sk_row(f32.data() + (size_t)r * L, (size_t)L, bits, outblob.data() + (size_t)r * (L / 256) * sb);
++            if (!read_expert(itd->second, e, raw_w2, raw)) {
++                std::fprintf(stderr, "read failed %s w2 expert %d\n", pref.c_str(), e);
++                failed++; break;
++            }
++            uint8_t* w2out = outblob.data() + w1_bytes;
++            GgufDir::dequant_to_f32(GgmlType::MXFP4, raw.data(), (int64_t)L * I, f32.data());
++            for (int r = 0; r < L; ++r) encode_sk_row(f32.data() + (size_t)r * I, (size_t)I, bits, w2out + (size_t)r * (I / 256) * sb);
++            uint64_t off = data_off + (uint64_t)ji * blob_bytes;
++            if (::pwrite(ofd, outblob.data(), blob_bytes, (off_t)off) != (ssize_t)blob_bytes) {
++                std::fprintf(stderr, "write failed %s expert %d\n", pref.c_str(), e);
++                failed++; break;
++            }
++            int d = done.fetch_add(1) + 1;
++            if (d % 512 == 0) std::fprintf(stderr, "  %d / %d experts\n", d, njobs);
++        }
++    };
++    std::vector<std::thread> ths;
++    for (int t = 0; t < nthreads; ++t) ths.emplace_back(worker);
++    for (auto& th : ths) th.join();
++    for (int fd : sfds) ::close(fd);
++    ::fsync(ofd); ::close(ofd);
++    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++    if (failed) { std::fprintf(stderr, "FAILED: %d jobs\n", failed.load()); return 1; }
++    std::fprintf(stderr, "WROTE %s: %zu B (%.2f GiB) in %.1f s\n", out_path.c_str(), total_bytes, total_bytes / 1073741824.0, secs);
++
++    // self-check: decode first expert w1 row 0 back and compare cosine to source MXFP4 row
++    {
++        auto itu = gg.tensors.find(prefixes[0] + ".ffn_up_exps.weight");
++        if (itu != gg.tensors.end()) {
++            const size_t raw_w1 = (size_t)I * (size_t)L / 32 * 17;
++            std::vector<uint8_t> raw(raw_w1), row_bytes((L / 256) * sb);
++            std::vector<float> full((size_t)I * L), dec(L);
++            int fd = ::open(gg.shard_paths[(size_t)itu->second.shard_idx].c_str(), O_RDONLY);
++            if (::pread(fd, raw.data(), raw_w1, (off_t)itu->second.file_offset) == (ssize_t)raw_w1) {
++                GgufDir::dequant_to_f32(GgmlType::MXFP4, raw.data(), (int64_t)I * L, full.data());
++                encode_sk_row(full.data(), (size_t)L, bits, row_bytes.data());
++                decode_sk_row(row_bytes.data(), bits, dec.data(), (size_t)L);
++                double dot = 0, na = 0, nb = 0;
++                for (int j = 0; j < L; ++j) { dot += (double)full[j] * dec[j]; na += (double)full[j]*full[j]; nb += (double)dec[j]*dec[j]; }
++                std::fprintf(stderr, "self-check row0 cosine %.6f\n", dot / std::sqrt(na * nb + 1e-30));
++            }
++            ::close(fd);
++        }
++    }
++    return 0;
++}
+-- 
+2.56.1
+
+
+From 9b6118c9bdbfad6e886e0075a380a0cb37b2b2c8 Mon Sep 17 00:00:00 2001
+From: syndicatez790 <syndicatez790@localhost>
+Date: Fri, 18 Dec 2026 00:09:44 -0500
+Subject: [PATCH 11/11] serve(frontend): relax Mistral-v15 alternation
+ validator for nemochonk tool/compaction histories
+
+Agent clients such as Pi can send histories after compaction or late system messages
+converted to user where roles do not alternate strictly. Keep Mistral-v15 rendering
+order, but drop only the raise_exception alternation validator for nemochonk templates
+(both the live tokenizer template and regenerated templates via ChatTemplate.__init__).
+---
+ terminal/serve/frontend.py | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/terminal/serve/frontend.py b/terminal/serve/frontend.py
+index 3f2c54d70..e875e9b96 100644
+--- a/terminal/serve/frontend.py
++++ b/terminal/serve/frontend.py
+@@ -67,6 +67,15 @@ class ChatTemplate:
+         if self._is_nemochonk:
+             env.globals.setdefault("bos_token", "<s>")
+             env.globals.setdefault("eos_token", "</s>")
++            # Agent clients (Pi compaction, late system->user, orphan tool results after compaction)
++            # can legitimately produce histories with missing turns. Keep the Mistral v15 format and
++            # ordering, but don't reject the whole request on the strict alternation validator.
++            _m = "{#- Checks for alternating user/assistant messages. #}"
++            _a = self.source.find(_m)
++            if _a >= 0:
++                _b = self.source.find("{%- endfor %}", _a)
++                if _b > _a and "ns.index" in self.source[_a:_b]:
++                    self.source = self.source[:_a] + self.source[_b + len("{%- endfor %}"):]
+         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
+         self._is_inkling2 = "<|content_invoke_tool_json|>" in self.source or "tool_declare<|content_xml|>" in self.source
+         from serve import toolformat as _toolformat
+-- 
+2.56.1
+

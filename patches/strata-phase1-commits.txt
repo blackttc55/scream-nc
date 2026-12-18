@@ -1,0 +1,11 @@
+8bd7292a6 P100 sm60 + Strata server bring-up: NemoChonk Nano GGUF protocol/tokenizer/serve wiring
+22c66fc18 Add helper task list work split
+9ba3da915 P100: NC_PROFILE phase timers, FP16 dense weight cache + small scratch, expert route profile, chunk/reserve tuning
+e744eca65 serve: asynchronous stdin reader + STOP cancel (READY stop, DONE cancel)
+b47f5b524 nemochonk: load the MTP draft head from GGUF (blk.N nextn block)
+c1f22f084 nemochonk: MTP on GGUF works on P100 (allocate GDP rollback history in GGUF path; merged helper commit 0961de026)
+19c4f0357 nemochonk serve: fix tool_call event loss in NemochonkOutputParser (feed empty flush) + tests
+8f9046d36 nemochonk serve: engine_args keeps --serve (duplicate definition fix)
+b6fa17501 nemochonk: auto-generate tokenizer from GGUF in server (_ensure_shape_tokenizer), export_to refactor, family tokenizer path, tests
+52f472939 P100 native Q8_0 dense + offline S_K expert sidecar (S2/S3/S4)
+9b6118c9b serve(frontend): relax Mistral-v15 alternation validator for nemochonk tool/compaction histories

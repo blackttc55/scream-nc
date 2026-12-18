@@ -1,0 +1,18 @@
+[Unit]
+Description=Scream-NC - Mistral 5 Nano NemoChonk 95B-A7B (fast P100 engine, 2x P100, :8082)
+After=network-online.target
+Conflicts=strata-nemochonk.service strata-qwen-scream-q5.service strata-qwen-scream-q4e.service strata-qwen-scream-q8.service strata-qwen-abl-q8.service strata-qwen.service
+
+[Service]
+Type=simple
+# Replace %h/Projects/Strata-nemochonk and the venv path if your Strata server fork lives elsewhere.
+WorkingDirectory=%h/Projects/Scream-NC
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/data/scream-q4e/strata-v0.2.9/.venv/bin/python %h/Projects/Strata-nemochonk/terminal/serve/server.py --engine strata --config %h/.local/share/strata-nemochonk/strata-nemochonk-fast.json --host 127.0.0.1 --port 8082
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Install]
+WantedBy=default.target

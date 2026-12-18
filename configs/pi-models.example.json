@@ -1,0 +1,33 @@
+{
+  "providers": {
+    "local-strata": {
+      "baseUrl": "http://127.0.0.1:8082/v1",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "qwen4-abl-q8",
+          "name": "Mistral 5 Nano 95B-A7B (Scream-NC fast P100, MXFP4, 256k) — LIVE",
+          "input": ["text"],
+          "contextWindow": 262144,
+          "maxTokens": 8192,
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "low",
+            "minimal": "low",
+            "low": "low",
+            "medium": "high",
+            "high": "high",
+            "xhigh": "max",
+            "max": "max"
+          },
+          "compat": {
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "supportsStore": false
+          },
+          "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+        }
+      ]
+    }
+  }
+}
