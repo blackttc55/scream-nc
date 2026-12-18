@@ -2,12 +2,14 @@
   "arch": "nemochonk",
   "family": "nemochonk",
   "title": "Mistral 5 Nano NemoChonk 95B-A7B (Scream-NC fast P100 engine, 2x P100, MXFP4 GGUF)",
-  "exe": "/home/YOU/Projects/Scream-NC/build/scream-nc",
-  "cwd": "/home/YOU/Projects/Scream-NC",
+  "exe": "/home/YOU/Projects/Scream-P100/engine-nemochonk/build/scream-nc",
+  "cwd": "/home/YOU/Projects/Scream-P100/engine-nemochonk",
   "tokenizer": "/home/YOU/.local/share/strata-nemochonk/tokenizer",
   "model": "/home/YOU/data/nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf",
   "model_name": "nemochonk-nano-95b",
-  "aliases": ["qwen4-abl-q8"],
+  "aliases": [
+    "qwen4-abl-q8"
+  ],
   "port": 8082,
   "reasoning_effort": "high",
   "engine_ready_s": 300,
@@ -29,14 +31,15 @@
     "--chunk",
     "512",
     "--vram-reserve-gb",
-    "0.75",
+    "0.35",
     "--cpu-threads",
-    "14"
+    "15"
   ],
   "env": {
     "NC_ROUTE_FILE": "/home/YOU/.local/share/strata-nemochonk/route-profile.txt",
     "STRATA_PEER_DIRECT_SIGNAL": "1",
     "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-    "CUDA_VISIBLE_DEVICES": "2,1"
+    "CUDA_VISIBLE_DEVICES": "2,1",
+    "NC_EXPERT_BALANCE": "0.05"
   }
 }

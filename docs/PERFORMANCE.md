@@ -1,6 +1,6 @@
 # Performance notebook
 
-All numbers below are measured on the reference box unless marked as an estimate.
+All numbers below are measured on the reference box unless marked as an estimate. Final engine/config updated 2026-12-18: balanced peer placement + sequential CPU rows + 15 threads + 0.35 GiB reserve.
 
 ## Reference box
 
@@ -32,13 +32,14 @@ Default CUDA order without the environment override is `0 = 18:00`, `1 = 65:00`,
 | Phase-1 Strata baseline | 49.8 | 190.0 | 41.7 ms/call; `moe_finish` 23.0 ms, `mix_gdp` 11.5 ms |
 | Scream-NC: peer expert-parallel + fast kernels | 72.7 | 236.0 | P100 MXFP4 LUT kernels + Q8_0/DP4A dense |
 | + MTP depth 2 | 88.6 | 226.3 | shorter verify window than depth 3 |
-| **Final: overlap + W1-512 + 14 CPU threads** | **96.4** | **240.5** | live shaped config; live short chat smoke ~100 tok/s |
+| Final: overlap + W1-512 + 14 CPU threads | 96.4 | 240.5 | first live fast config |
+| **Final squeeze: balanced peer + sequential CPU rows + 15 threads + 0.35 GiB reserve** | **108.9** | **276.6** | **live now**; two repeats 108.25 / 108.93; live smoke ~130 tok/s |
 
-Live validation: OpenAI/Strata smoke `17*23 → 391`, streaming ~92 tok/s, tool call (`get_weather {"city":"Paris"}`) verified. The table's `VRAM Hit%` column in engine output reports **main-card hits only** (`vram_expert_hits / lookups`); peer hits are tracked separately.
+Final live validation: OpenAI/Strata smoke `17*23 → 391` at ~130 tok/s; unit tests all pass; streaming/tool calls verified. The table's `VRAM Hit%` column in engine output reports **main-card hits only** (`vram_expert_hits / lookups`); peer hits are tracked separately.
 
 ## CPU thread sweep
 
-Same config each run (2×P100 peer, 262,144 ctx, MTP depth 2, pp128/tg64, service stopped). 20 threads was deliberately not tested — leave a core free for the desktop.
+Historical sweep **before** the final squeeze (2×P100 peer, 262,144 ctx, MTP depth 2, pp128/tg64, service stopped). 20 threads was deliberately not tested — leave a core free for the desktop. After the sequential-row CPU kernel and balanced placement, 15 threads is the live optimum (`nc_cpu_mxfp4` auto default = 75% SMT = 15).
 
 | CPU threads | tg64 tok/s | pp128 tok/s | VRAM experts |
 |---:|---:|---:|---:|
@@ -49,37 +50,39 @@ Same config each run (2×P100 peer, 262,144 ctx, MTP depth 2, pp128/tg64, servic
 | 16 | 85.15 | 239.98 | 45.7% |
 | 18 | 80.89 | 243.23 | 45.7% |
 
-14 threads is the best decode setting on this 10C/20T chip (80% SMT = 16 threads was previously the default; 18 regressed further). Raw logs: [`benchmarks/logs/`](../benchmarks/logs/).
+14 threads was best on the old kernel; the final sequential-row kernel + balanced placement prefers **15 threads** (75% SMT). Raw logs: [`benchmarks/logs/`](../benchmarks/logs/).
 
 ## Decode profile
 
-Representative per-call profile (`NC_PROFILE=1`, 2×P100 peer, final kernels, MTP2):
+Final per-call profile (`NC_PROFILE=1`, 2×P100 peer, balanced placement, seq CPU rows, 15 threads, MTP2, 0.35 GiB reserve):
 
 | Phase | ms/call |
 |---|---:|
-| total | ~20 ms (verify-heavy; step ~25.5 ms incl. MTP overhead) |
-| `moe_finish` | 8.6–9.1 |
-| `mix_gdp` | 5.98–6.0 |
-| `mix_dsa` | 1.33 |
-| `moe_begin` | 1.70 |
+| total | **17.3 ms** (step ~22.9 ms incl. MTP overhead) |
+| `moe_finish` | 6.15–6.3 |
+| `mix_gdp` | 6.00 |
+| `mix_dsa` | 1.32 |
+| `moe_begin` | 1.69 |
 | `dense` | 0.75 |
-| `wide_read` | ~0.9 |
-| `wide_write` | ~0.4 |
-| `cpu_sync` (inside `moe_finish`) | 6.2–7.4 |
+| `wide_read` | 0.98 |
+| `wide_write` | 0.43 |
+| `cpu_sync` (inside `moe_finish`) | 6.68–6.9 (overlaps main mixer; peer experts run concurrently with mixer) |
 
-MTP step profile (depth 2): ~25.5 ms/step — `verify_fwd` 20.7–21.6, `draft_mtp` 1.2–1.3, `draft_head` 1.9, `verify_head` 1.2; acceptance ~64–70%, 2.3–2.4 tok/step.
+MTP step profile (depth 2): ~22.9 ms/step — `verify_fwd` 18.16, `draft_mtp` 1.17, `draft_head` 1.82, `verify_head` 1.11; acceptance ~70%, 2.41 tok/step.
+
+**Balanced peer placement** (`NC_EXPERT_BALANCE` default 0.05): route-profile-selected slots are greedily assigned to whichever card has lower expected route mass (`main_mass <= 0.05 * peer_mass`) until the 79 main / 164 peer capacities fill. This puts the hot tier on the peer card; peer expert work is launched during main's mixer path and overlaps it, while main handles dense/GDP/DSA without serializing hot expert work. `NC_EXPERT_BALANCE=0` restores the old sequential placement. Measured effect: decode 96.4 → 108.9 tok/s, prefill 240.5 → 276.6 tok/s, main-card hit rate ~50% → ~15% (total VRAM route coverage unchanged, slots 234→243).
 
 ## VRAM / RAM layout (262,144 context)
 
 | GPU | Role | Dense | KV + scratch | Expert slots | Experts GiB |
 |---|---|---:|---:|---:|---:|
-| GPU2 watercooled | main / CUDA0 | 6.85 GiB | 0.76 GiB | 75 / 512 (14.6%) | 6.77 |
-| GPU1 air | peer / CUDA1 | — (lm_head half) | — | 159 / 512 (31.1%) | 14.35 |
-| **Total** | | | | **234 / 512 per MoE** | **21.12** |
+| GPU2 watercooled | main / CUDA0 | 6.85 GiB | 0.76 GiB | 79 / 512 (15.4%) | 7.13 |
+| GPU1 air | peer / CUDA1 | — (lm_head half) | — | 164 / 512 (32.0%) | 14.80 |
+| **Total** | | | | **243 / 512 per MoE** | **21.93** |
 
-- VRAM experts: **6786 / 14848 (45.7%)**; host expert arena **25.10 GiB**.
-- Route profile top-234 per-layer slots cover ~86% of the profile's route mass (rank-0..74 ~51%, rank75..233 ~35%). Benchmark prompt hit rates differ from the profile; the main-card-only metric was 49.1% at 14 threads.
-- 128K → 256K context costs only **~0.41 GiB** on main (DSA indexer scores `512 × ctx` fp32: +256 MiB; KV/indexer cache: +~160 MiB), absorbed by trimming a few main expert slots. Live used: GPU2 15,548 MiB / 722 free; GPU1 15,498 MiB / 772 free.
+- VRAM experts: **7047 / 14848 (47.5%)**; host expert arena **24.28 GiB**.
+- Route profile top-243 slots cover ~87% of the profile's route mass. Balanced placement shifts hot experts to peer; main-card hit rate drops to ~15%, peer carries the hot tier and runs it concurrently with main mixer/dense work.
+- Context memory: each token costs ~13.25 KiB across 8 trunk DSA caches + MTP cache + indexer-score scratch (9×1280 B/token caches + 2 KiB/token fp32 indexer scores). 128K → 256K costs **~1.66 GiB** on main; 32K → 256K ~2.9 GiB. Live used with 0.35 GiB reserve: GPU2 15,894 MiB / 376 free; GPU1 15,960 MiB / 310 free.
 
 ## What moved the needle
 
@@ -91,18 +94,18 @@ MTP step profile (depth 2): ~25.5 ms/step — `verify_fwd` 20.7–21.6, `draft_m
 | **Q8_0 dense fast path** — Q8_1 activation quant + software DP4A (sm_60 vmad), 4 rows/warp | ~1.8–2.2× at M=4; `gdp_fused` 0.27 → 0.146 ms, `dense_w2` 0.229 → 0.103 ms |
 | **GDP recurrence rewrite** (`nc_gdp_recurrence_fast`) — warp per `(head, 2 dv rows)`, 4 dk/lane, warp shuffles only | `mix_gdp` 11.5 → ~6.0 ms |
 | **MoE launch/plan overlap** — router/down launch before mixer; event sync + host plan after mixer/wide_write | `moe_begin` 2.7 → 1.7 ms |
-| **AVX-512 CPU MXFP4 kernels** (`nc_cpu_mxfp4_avx512.cpp`) runtime dispatch + 14 threads | `cpu_sync` ~11.3 → 6.2–7.4 ms |
+| **AVX-512 CPU MXFP4 kernels** (`nc_cpu_mxfp4_avx512.cpp`) runtime dispatch, sequential-row reads, 15 threads | `cpu_sync` ~11.3 → 6.7 ms |
 | **MTP depth 3 → 2** | shorter verify window; bench 76 → 88.6 tok/s |
 | **`--promote 0` + route profile** | static route-profile cache beat LRU promotion; hit rate ~44% → ~84–88% (profile-weighted) |
-| **256K context** | only ~0.41 GiB extra, negligible speed cost |
+| **256K context** | only ~1.66 GiB extra vs 128K (DSA caches + scratch) |
 
 ## Tried and rejected (kept opt-in or removed)
 
 - **S2_K / S3_K / S4_K expert sidecars** (`nc-quant-experts`, `NC_EXPERT_S2K`): S2 fits 99.7% experts in VRAM and ran ~42.5 tok/s MTP0, but row cos ~0.87–0.92 → gibberish. S3 (cos ~0.97) still garbled; S4 (cos ~0.9926) had no VRAM win. Default remains exact MXFP4.
 - **GPU DMA expert cache** (`NC_GPU_EXPERT_CACHE=1`): serialized host→VRAM copies on the compute stream → 35.6 ms copy time, 30.3 tok/s (regressed from 49.8). Gated off.
-- **Split GDP projection** (`NC_SPLIT_GDP=1`): P2P copy/sync + lost expert slots regressed bench 82 vs 90 tok/s. Gated off.
+- **Split GDP projection** (`NC_SPLIT_GDP=1`): current retest gave no net gain (243→232 expert slots from peer weights, per-layer event/P2P sync; 98.5 vs 99.6 tok/s). Gated off.
 - **`--promote 3`** dynamic LRU promotions: slower due to PCIe copies; `--promote 0` wins.
-- **MTP depth 3**: slower than depth 2 on the fast engine (76 vs 88.6 bench tok/s).
+- **MTP depth 3**: slower than depth 2 on the fast engine (86.9 vs 103+ bench tok/s at 2.64 vs 2.41 tok/step).
 - **16 / 18 CPU threads**: slower decode than 14 (see sweep).
 
 ## Reproducing

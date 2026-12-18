@@ -2,10 +2,12 @@
 
 ## Current status
 
-Live reference deployment runs Nano on **2×P100**: ~96 tok/s bench (`pp128/tg64`, 14 CPU
-threads, 256K context), ~100 tok/s short-chat smoke, ~240 tok/s prefill, 45.7% of experts in
-VRAM, ~25 GiB host expert arena, 11.5 ms of the ~20 ms decode call is the remaining CPU-expert
-miss wait (`cpu_sync` inside `moe_finish`).
+Live reference deployment runs Nano on **2×P100**: **~109 tok/s bench** (`pp128/tg64`, 15 CPU
+threads, 256K context, balanced peer placement), ~130 tok/s live smoke, ~277 tok/s prefill,
+47.5% of experts in VRAM (79 main + 164 peer slots/MoE), ~24 GiB host expert arena, ~17.3 ms
+decode call (~22.9 ms MTP step) with ~6.7 ms remaining CPU-expert miss wait. The final squeeze
+(balanced peer experts + sequential-row AVX-512 CPU GEMV + 15 threads + 0.35 GiB reserve)
+added ~12.6% decode / ~15% prefill over the 96.4 tok/s version.
 
 ## Next GPU: 3×P100 (48 GB VRAM) for Nano
 
@@ -13,24 +15,24 @@ miss wait (`cpu_sync` inside `moe_finish`).
 
 - Engine currently supports **main + one peer** (`--peer-device`); 3 cards need a multi-peer
   extension (`peer_devices` vector or a two-peer expert tier) or a 3-way layer split.
-- Slot math per MoE layer: main 75 + peer 159 = **234/512** today. A third 16 GB P100 with
-  0.75 GB reserve adds ~**159** slots → **~393/512 (77%)**. Host expert arena would drop from
-  ~25 GiB to **~11–12 GiB**.
+- Slot math per MoE layer: main 79 + peer 164 = **243/512** today. A third 16 GB P100 with
+  ~0.35 GB reserve adds ~**164** slots → **~407/512 (80%)**. Host expert arena would drop from
+  ~24 GiB to **~11 GiB**.
 - Route-profile weighted coverage: top-234 covers ~86% of profile mass; top-393 covers ~98%.
   Estimated CPU miss reduction ~3× → `cpu_sync` ~6.2 → ~2–2.5 ms; step ~25 → ~21 ms.
-- **Expected 3×P100**: **~110–120 tok/s decode** (~115–125 with faster RAM); prefill improves
-  less because it is also GPU/dense-bound.
-- 150 tok/s is **unlikely with just a 3rd card**: at 2.41 tok/step, 150 tok/s needs ~16 ms/step;
-  removing all 6.2 ms CPU wait from the 25 ms step only reaches ~19 ms (~125 tok/s). Reaching
-  150 requires cutting non-MoE work too (`mix_gdp` ~6 ms, MTP overhead, etc.).
+- The final balanced config leaves ~6.7 ms CPU wait in a ~22.9 ms step. A third card would cut
+  route misses sharply: **~130–145 tok/s decode** is plausible (removing ~6 ms wait → ~17 ms
+  step), with prefill improving too. 150 is no longer crazy but still needs a good route profile
+  (near-zero misses) or faster RAM to clear.
+- 4×P100 (100% residency) would remove the remaining CPU wait completely; GPU expert work and
+  `mix_gdp` (~6 ms) become the limits — expect ~135–150+ depending on kernels.
 
 ## 4×P100 (64 GB VRAM) for Nano / Flash-422B
 
 - 64 GB VRAM can hold essentially the whole 51.4 GiB Nano model + 256K context/scratch with
   room for reserves: 100% expert residency, CPU miss wait → 0.
-- Estimate for Nano on 4 cards: **~120–130 tok/s** before deeper kernel optimization (removing
-  max ~6 ms CPU wait from a 25 ms step gives ~19 ms; moving the last 18% of expert compute to
-  GPU adds some back).
+- Estimate for Nano on 4 cards: **~135–150 tok/s** with the balanced peer path; deeper Q8/GDP
+  kernel work could push further.
 - **Flash-422B:** much larger model (~422B class, H=5632, latent 1536). 4×P100 = 64 GB is the
   realistic target; even then expect host spill depending on the final quant and RAM. 3×P100
   (48 GB) is not enough for Flash.
@@ -39,7 +41,7 @@ miss wait (`cpu_sync` inside `moe_finish`).
 
 Current: 8 mixed DIMMs (6×16 + 2×8 GB) at DDR4-2400, 14 ranks, triad **~43.8 GB/s**, ~88 ns.
 
-- **64 GB (4×16 GB, one DIMM per channel) is enough for Nano + 3×P100** (~12 GiB host arena
+- **64 GB (4×16 GB, one DIMM per channel) is enough for Nano + 3×P100** (~11 GiB host arena
   plus engine/OS).
 - Going to 4×16 GB at 3200–3600 MT/s should reach **~60–70 GB/s**; expected Nano decode
   **+8–15%** (CPU miss path is memory-bandwidth heavy: ~3.34 MiB per missed expert).

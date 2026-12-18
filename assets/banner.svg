@@ -36,18 +36,18 @@
       <rect x="296" y="262" width="150" height="38" rx="19" fill="#11162b" stroke="#a78bfa" stroke-opacity="0.7"/>
       <text x="371" y="287" fill="#c4b5fd" text-anchor="middle">256K context</text>
       <rect x="458" y="262" width="184" height="38" rx="19" fill="#0b1b2b" stroke="#34d399" stroke-opacity="0.65"/>
-      <text x="550" y="287" fill="#6ee7b7" text-anchor="middle">96.4 tok/s bench</text>
+      <text x="550" y="287" fill="#6ee7b7" text-anchor="middle">108.9 tok/s bench</text>
     </g>
   </g>
   <g>
     <rect x="872" y="54" width="350" height="232" rx="22" fill="url(#card)" stroke="url(#line)" stroke-width="2"/>
     <text x="902" y="94" fill="#94a3b8" font-size="14" font-weight="700" letter-spacing="2">MEASURED DECODE</text>
-    <text x="900" y="170" fill="#f8fafc" font-size="78" font-weight="900" letter-spacing="-3">96.4</text>
+    <text x="900" y="170" fill="#f8fafc" font-size="72" font-weight="900" letter-spacing="-3">108.9</text>
     <text x="1158" y="168" fill="#67e8f9" font-size="22" font-weight="800">tok/s</text>
-    <text x="903" y="208" fill="#cbd5e1" font-size="16">pp128 / tg64 · MTP depth 2 · 14 CPU threads</text>
+    <text x="903" y="208" fill="#cbd5e1" font-size="16">pp128 / tg64 · MTP depth 2 · 15 CPU threads · balanced peer</text>
     <rect x="902" y="228" width="288" height="8" rx="4" fill="#1e293b"/>
     <rect x="902" y="228" width="274" height="8" rx="4" fill="url(#line)"/>
-    <text x="902" y="262" fill="#7dd3fc" font-size="14" font-weight="700">~2× the 49.8 tok/s Strata baseline</text>
+    <text x="902" y="262" fill="#7dd3fc" font-size="14" font-weight="700">+119% vs the 49.8 tok/s Strata baseline</text>
     <g stroke="#22d3ee" stroke-width="2" opacity="0.65">
       <path d="M820 105 H848" /><path d="M820 135 H840" /><path d="M820 165 H830"/>
     </g>

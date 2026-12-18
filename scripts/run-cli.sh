@@ -16,4 +16,4 @@ PROMPT=${1:-"What is 17*23? Reply with the number only."}
 exec "$BIN" \
   --model "$MODEL" --chat "$PROMPT" --reasoning low --gen 32 --temp 0 \
   --gpu-ids 0 --peer-device 1 --ctx 262144 --promote 0 --mtp 1 --mtp-depth 2 \
-  --chunk 512 --vram-reserve-gb 0.75 --cpu-threads 14
+  --chunk 512 --vram-reserve-gb 0.35 --cpu-threads 15

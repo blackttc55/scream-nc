@@ -4,7 +4,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 MODEL_DIR=${MODEL_DIR:-$HOME/data/nano}
 MODEL=${MODEL:-$MODEL_DIR/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf}
-THREADS=${THREADS:-14}
+THREADS=${THREADS:-15}
 ROUTE=${NC_ROUTE_FILE:-$HERE/configs/route-profile.txt}
 CTX=${CTX:-262144}
 BIN=${BIN:-$HERE/build/scream-nc}
@@ -26,5 +26,5 @@ exec "$BIN" \
   --bench --pp 128 --tg 64 --repeats 1 \
   --gpu-ids 0 --peer-device 1 \
   --ctx "$CTX" --promote 0 --mtp 1 --mtp-depth 2 \
-  --chunk 512 --vram-reserve-gb 0.75 \
+  --chunk 512 --vram-reserve-gb 0.35 \
   --cpu-threads "$THREADS"

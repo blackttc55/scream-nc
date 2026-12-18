@@ -19,15 +19,15 @@ Scream-NC is a single-process CUDA engine for **Mistral 5 Nano** (`NemoChonk-Nan
 
 ## Dual-GPU split (reference deployment)
 
-The engine uses an **asymmetric peer** layout instead of splitting blocks across GPUs:
+The engine uses an **asymmetric peer** layout instead of splitting blocks across GPUs. Route-profile-selected experts are greedily balanced so the peer card carries the hot tier while main handles dense/mixer work; expert work launched in `begin_moe_plan` overlaps main’s mixer path.
 
 - **Main (CUDA 0, nvidia-smi GPU2 — watercooled x16 P100):**
   - dense/Q8_0 projections, router, GDP recurrence, DSA, wide residual, norms
   - KV cache + DSA indexer cache + indexer score scratch for the full context (256K)
-  - first expert pool (`75/512` slots per MoE at 256K)
+  - expert pool (`79/512` slots per MoE at 256K) — balanced placement usually fills this with lower-frequency selected slots
   - half of `lm_head` (rows `[0, N0)`)
 - **Peer (CUDA 1, nvidia-smi GPU1 — air x8 P100):**
-  - second expert pool (`159/512` slots per MoE at 256K)
+  - hot expert pool (`164/512` slots per MoE at 256K) — takes the hot route-profile tier by default (`NC_EXPERT_BALANCE=0.05`)
   - second half of `lm_head` (rows `[N0, vocab)`)
   - MTP draft head can live on peer/main depending on placement path
 - **Host CPU (AVX-512):** remaining experts not resident in either VRAM pool.
@@ -41,8 +41,7 @@ layer-split problem where one card sits idle on most layers.
 - Expert slot size is uniform: `3.344 MiB` per MXFP4 expert (W1 gate/up + W2 down, packed + scales).
 - With `--promote 0` (static cache) the engine preloads the hottest experts per MoE layer
   selected from `NC_ROUTE_FILE` (28 rows × 512 counts, `NC_ROUTE_DUMP` exports it at unload).
-- At 262,144 ctx the two cards hold 234/512 slots per MoE; remaining experts are kept in the
-  host arena (~25 GiB) and computed on the CPU with runtime-dispatched AVX-512 MXFP4 kernels.
+- At 262,144 ctx the two cards hold 243/512 slots per MoE (79 main + 164 peer with 0.35 GiB reserve); remaining experts are kept in the host arena (~24 GiB) and computed on the CPU with runtime-dispatched AVX-512 MXFP4 kernels. AVX-512 GEMV walks packed rows sequentially (contiguous streams) for better memory throughput.
 - `--peer-device 1` enables the peer pool; `STRATA_PEER_DIRECT_SIGNAL=1` uses direct device
   signaling through mapped memory.
 
@@ -94,7 +93,7 @@ CPU work while the GPU mixer runs. `moe_begin` 2.7 → 1.7 ms.
 
 - `nc_cpu_mxfp4_avx512.cpp` compiled with `-mavx512f -mavx512bw -mavx512vl -mavx512dq`;
   runtime-dispatched from `nc_cpu_mxfp4.cpp` (AVX2+FMA / AVX-512 / scalar).
-- CPU pool threads configurable; measured optimum on i9-9820X = **14** (see performance doc).
+- CPU pool threads configurable; measured optimum on i9-9820X = **15** (75% SMT; see performance doc).
 - CPU worker pool overlaps with GPU work: `CpuMxfp4Pool` uses an epoch barrier and TLS output
   buffers per token.
 

@@ -8,7 +8,7 @@
 [![CUDA](https://img.shields.io/badge/CUDA-sm__60%20(Pascal)-76b900?logo=nvidia&logoColor=white)](#requirements)
 [![GPUs](https://img.shields.io/badge/GPUs-2%C3%97%20Tesla%20P100%2016GB-a78bfa)](#architecture)
 [![Context](https://img.shields.io/badge/context-256K-34d399)](#benchmarks)
-[![Decode](https://img.shields.io/badge/decode-96.4%20tok%2Fs%20bench-f472b6)](#benchmarks)
+[![Decode](https://img.shields.io/badge/decode-108.9%20tok%2Fs%20bench-f472b6)](#benchmarks)
 [![Model](https://img.shields.io/badge/model-NemoChonk%2095B--A7B%20MXFP4%2FQ8__0-fbbf24)](#the-model)
 
 Scream-NC is the standalone engine created while bringing **Mistral 5 Nano** to a pair of
@@ -19,15 +19,15 @@ phase-1 bring-up, then swaps the execution backend for the **Scream-P100** playb
 - **P100-native MXFP4 expert kernels** (E2M1 `half2` LUT, W1 512-thread, sorted groups)
 - **Q8_0 dense with Q8_1 activation quant + software DP4A** on `sm_60`
 - **GDP recurrence rewrite**, **MoE launch/plan overlap**, **MTP depth 2**
-- **Route-profile static expert cache** + **AVX-512 CPU expert fallback** (14 threads optimum)
-- **256K context** for ~0.41 GiB extra VRAM
+- **Route-profile static expert cache** + **AVX-512 CPU expert fallback** (sequential-row GEMV, 15 threads optimum)
+- **256K context** for ~1.66 GiB extra VRAM vs 128K (mostly 8 trunk + MTP DSA caches)
 
 | | Strata phase-1 baseline | **Scream-NC** |
 |---|---:|---:|
-| Decode (tg64 bench) | 49.8 tok/s | **96.4 tok/s** |
-| Prefill (pp128) | 190 tok/s | **240.5 tok/s** |
-| Decode call profile | 41.7 ms | **~20 ms** |
-| Live smoke (17×23 → 391) | ~44–49 tok/s | **~100 tok/s** |
+| Decode (tg64 bench) | 49.8 tok/s | **108.9 tok/s** |
+| Prefill (pp128) | 190 tok/s | **276.6 tok/s** |
+| Decode call profile | 41.7 ms | **~17.3 ms** |
+| Live smoke (17×23 → 391) | ~44–49 tok/s | **~130 tok/s** |
 | Context | 32K | **256K (262,144)** |
 
 ---
@@ -39,21 +39,18 @@ phase-1 bring-up, then swaps the execution backend for the **Scream-P100** playb
 Reference box: i9-9820X (10C/20T, AVX-512), ~110 GiB DDR4-2400, 2× Tesla P100-PCIE-16GB
 (sm_60, main = watercooled `65:00` x16, peer = air `18:00` x8), CUDA 12.9.2, g++-14.
 Model: `NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` (51.4 GiB, 95.2B total / 6.7B active).
-Config: `pp128 / tg64`, MTP depth 2, 262,144 ctx, `--promote 0`, 14 CPU threads.
+Config: `pp128 / tg64`, MTP depth 2, 262,144 ctx, `--promote 0`, 15 CPU threads, 0.35 GiB VRAM reserve, balanced peer expert placement.
 
-### CPU thread sweep
+### The final squeeze (96.4 → 108.9 tok/s)
 
-| CPU threads | Decode tg64 (tok/s) | Prefill pp128 (tok/s) |
-|---:|---:|---:|
-| 8 | 90.0 | 211.2 |
-| 10 | 92.8 | 226.3 |
-| 12 | 95.2 | 237.3 |
-| **14** | **96.4** | **240.5** |
-| 16 | 85.2 | 240.0 |
-| 18 | 80.9 | 243.2 |
+| Change | What happened |
+|---|---|
+| **Balanced expert placement** (`NC_EXPERT_BALANCE`, default 0.05) | Route-profile slots assigned greedily by expected route mass: main keeps `79/512` slots for the mixer/dense path while peer gets the `164/512` hot tier and runs experts concurrently with main. Main hit rate drops to ~15%, total slots rise 234→243. |
+| **Sequential-row AVX-512 CPU GEMV** | `nc_cpu_mxfp4_avx512.cpp` now walks contiguous packed rows (384 B W1 / 2 KiB W2) instead of interleaving four strided rows; CPU miss throughput improves. |
+| **15 CPU threads + 0.35 GiB VRAM reserve** | 75% SMT optimum (15/20 threads; leaves a core for the desktop), releasing 4 extra expert slots per card: `79 main + 164 peer` slots/MoE. |
 
-20 threads was not tested intentionally — leave a core free for the desktop. Full breakdown,
-profile table, VRAM layout and rejected experiments: [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+Two clean repeats: **108.25 / 108.93 tok/s** decode, **274.0 / 276.6 tok/s** prefill. Live smoke: **~130 tok/s**.
+Historical thread sweep (pre-balance) and profiles live in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 ---
 
@@ -62,11 +59,11 @@ profile table, VRAM layout and rejected experiments: [`docs/PERFORMANCE.md`](doc
 ![Scream-NC architecture](assets/architecture.svg)
 
 - **Main GPU (CUDA 0, watercooled P100 x16):** dense/router/GDP/DSA/wide-residual, 256K KV +
-  indexer scratch, `lm_head` first half, and the first expert pool (`75/512` slots/MoE).
-- **Peer GPU (CUDA 1, air P100 x8):** second expert pool (`159/512` slots/MoE), `lm_head`
-  second half; both cards compute expert halves concurrently over P2P.
-- **Host:** remaining experts (~25 GiB arena) run on AVX-512 CPU kernels; a route-profile file
-  ranks experts per MoE layer (`75 + 159 = 234/512` VRAM slots at 256K).
+  indexer scratch, `lm_head` first half, and a cold-ish expert pool (`79/512` slots/MoE).
+- **Peer GPU (CUDA 1, air P100 x8):** the hot expert tier (`164/512` slots/MoE), `lm_head`
+  second half; route-profile slots are greedily balanced so peer carries most expert work and overlaps main’s mixer path.
+- **Host:** remaining experts (~24 GiB arena) run on sequential-row AVX-512 CPU kernels; a route-profile file
+  ranks experts per MoE layer (`79 + 164 = 243/512` VRAM slots at 256K).
 - **Speculative decode:** GGUF MTP head (`blk.40`), depth 2, ~64–70% acceptance (~2.4 tok/step).
 
 Full design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -113,7 +110,7 @@ bash scripts/run-cli.sh
 
 ```bash
 bash scripts/run-bench.sh
-# pp128 / tg64, MTP depth 2, 262144 ctx, 14 threads -> ~96 tok/s tg / ~240 pp
+# pp128 / tg64, MTP depth 2, 262144 ctx, 15 threads -> ~109 tok/s tg / ~276 pp
 
 # reproduced the thread sweep:
 THREADS_LIST="8 10 12 14 16 18" bash scripts/bench-threads.sh
@@ -154,9 +151,11 @@ Full deployment, reasoning levels, tokenizer/alternation fix, rollback and flags
 | **Split `lm_head`** | rows split across both GPUs, P2P hidden copy + peer logits gather | `draft_head` 4.6 → 2.8 ms; `verify_head` 1.8 → 1.4 ms |
 | **GDP recurrence rewrite** | `nc_gdp_recurrence_fast`: warp per `(head, 2 dv rows)`, 4 dk/lane, shuffles only | `mix_gdp` 11.5 → ~6.0 ms |
 | **MoE planning overlap** | router/down launched before mixer; event sync + host plan after mixer/wide-write | `moe_begin` 2.7 → 1.7 ms |
-| **AVX-512 CPU experts** | `nc_cpu_mxfp4_avx512.cpp`, runtime dispatch, 14 threads | `cpu_sync` ~11.3 → 6.2–7.4 ms |
-| **MTP depth 2 + static cache** | shorter verify window, `--promote 0`, route profile | 76 → 88.6 → **96.4 tok/s** |
-| **256K context** | DSA scratch + KV growth absorbed by trimming a few slots | +0.41 GiB, negligible speed cost |
+| **AVX-512 CPU experts** | `nc_cpu_mxfp4_avx512.cpp`, runtime dispatch, sequential-row GEMV, 15 threads | `cpu_sync` ~11.3 → 6.7 ms |
+| **MTP depth 2 + static cache** | shorter verify window, `--promote 0`, route profile | 76 → 88.6 tok/s |
+| **Balanced peer experts** | main 79 / peer 164 slots; hot experts on peer overlap mixer; `NC_EXPERT_BALANCE=0.05` | **96.4 → 108.9 tok/s**; prefill 240 → 276 |
+| **Sequential AVX-512 CPU rows** | contiguous packed-row reads in CPU MXFP4 GEMV | +~3%; CPU miss path faster |
+| **256K context** | 8 trunk + MTP DSA caches + indexer scratch (~13.25 KiB/token) | ~1.66 GiB vs 128K, small speed cost |
 
 Rejected after measurement (kept gated/opt-in): lossy S2_K/S3_K/S4_K expert sidecars, GPU DMA
 expert cache, split GDP, LRU promotions (`--promote 3`), MTP depth 3. Details in

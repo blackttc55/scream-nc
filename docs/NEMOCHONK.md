@@ -40,7 +40,8 @@ correctness oracle and replaces the execution backend with the Scream-P100 archi
 | **M1 prototype** | pinned host expert arena + DMA swaps (`NC_GPU_EXPERT_CACHE=1`) | **regressed** 30.3 tok/s: 35.6 ms serialized copy wait; gated off |
 | **M1b/M2** | peer expert-parallel + fast P100 MXFP4/Q8 kernels + AVX-512 CPU + GDP rewrite + split head | 72.7 tok/s / 236 pp; profile ~25 ms/call |
 | **M2 tuning** | MoE launch/plan overlap, W1 512-thread kernel, MTP depth 2 | 88.6 tok/s |
-| **M3** | CPU thread sweep, 256K context, watercooled main pin | **96.4 tok/s bench / 240.5 pp**, ~100 live chat |
+| **M3** | CPU thread sweep, 256K context, watercooled main pin | 96.4 tok/s bench / 240.5 pp, ~100 live chat |
+| **M4 final squeeze** | balanced peer expert placement, sequential-row AVX-512 CPU GEMV, 15 threads, 0.35 GiB reserve | **108.9 tok/s bench / 276.6 pp**, ~130 live smoke |
 | **M4** | live switch `strata-nemochonk-fast.service`, tool/stream/STOP tests, rollback | live on `:8082` |
 
 ## Final live configuration
@@ -50,7 +51,8 @@ service: strata-nemochonk-fast.service (user, enabled) on 127.0.0.1:8082
 engine:  ~/Projects/Scream-NC/build/scream-nc
 model:   ~/data/nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf
 args:    --gpu-ids 0 --peer-device 1 --ctx 262144 --promote 0
-         --mtp 1 --mtp-depth 2 --chunk 512 --vram-reserve-gb 0.75 --cpu-threads 14
+         --mtp 1 --mtp-depth 2 --chunk 512 --vram-reserve-gb 0.35 --cpu-threads 15
+         (NC_EXPERT_BALANCE default 0.05 balanced peer placement)
 env:     NC_ROUTE_FILE=.../route-profile.txt, STRATA_PEER_DIRECT_SIGNAL=1,
          CUDA_DEVICE_ORDER=PCI_BUS_ID, CUDA_VISIBLE_DEVICES=2,1
 ```
@@ -73,10 +75,16 @@ main, and GPU1 (bus `18:00.0`, air x8 P100) CUDA1 peer.
   quant + `STRATA_DP4A` inline vmad; dequant-to-FP16 path removed on sm_60 (opt-outs retained).
 - **GPU ordering** — `--gpus N` overrides `--gpu-ids`; removed `--gpus` in peer config and
   set explicit `--gpu-ids 0 --peer-device 1` with the visibility env.
-- **Context** — 32K → 128K → 256K; 128→256K only +~0.41 GiB on main; Pi `contextWindow`
+- **Context** — 32K → 128K → 256K; 128→256K costs ~1.66 GiB on main (9 DSA caches + indexer scratch, ~13.25 KiB/token); Pi `contextWindow`
   kept in sync.
-- **Thread default** — auto 80% SMT (16 threads) was slower than explicit 14; 18 regressed.
-  Keep 14 (leave a core for the desktop; 20 not tested on purpose).
+- **Thread default** — auto 75% SMT (15 threads) is the final optimum on the sequential-row CPU
+  kernel; 16/18 regressed. 20 was not tested on purpose (leave a core free for desktop).
+- **Expert placement balance** — sequential route-profile placement put all hottest slots on main
+  (already busy with dense/GDP/KV), leaving peer underused. Greedy `NC_EXPERT_BALANCE` (default
+  0.05) moves hot experts to peer; main 79 / peer 164 slots with 0.35 GiB reserve. Combined with
+  sequential-row AVX-512 CPU GEMV: 96.4 → 108.9 tok/s, prefill 240.5 → 276.6.
+- **Context cost correction** — 256K costs ~1.66 GiB over 128K (8 trunk + MTP DSA caches +
+  indexer scratch; ~13.25 KiB/token total), not 0.41 GiB; 32K → 256K is ~2.9 GiB.
 
 ## Rejected experiments (do not re-derive)
 

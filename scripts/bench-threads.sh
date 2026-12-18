@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sweep CPU expert thread counts on the live-shaped benchmark and print decode/prefill results.
-# Measured on i9-9820X (10C/20T): 14 threads was the decode optimum; 20 was intentionally not tested
-# to leave a core free for the desktop.
+# Measured on i9-9820X (10C/20T): 15 threads is the final optimum (75% SMT); 20 was intentionally
+# not tested to leave a core free for the desktop.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 MODEL_DIR=${MODEL_DIR:-$HOME/data/nano}
@@ -23,7 +23,7 @@ for t in $THREADS_LIST; do
   log="$OUT/nc-thread-$t.log"
   "$BIN" --model "$MODEL" --bench --pp 128 --tg 64 --repeats 1 \
     --gpu-ids 0 --peer-device 1 --ctx "$CTX" --promote 0 --mtp 1 --mtp-depth 2 \
-    --chunk 512 --vram-reserve-gb 0.75 --cpu-threads "$t" >"$log" 2>&1
+    --chunk 512 --vram-reserve-gb 0.35 --cpu-threads "$t" >"$log" 2>&1
   line=$(grep -E '^\| MTP \|' "$log" | tail -1 || true)
   tg=$(echo "$line" | awk -F'|' '{gsub(/ /,"",$7); print $7}')
   pp=$(echo "$line" | awk -F'|' '{gsub(/ /,"",$6); print $6}')
