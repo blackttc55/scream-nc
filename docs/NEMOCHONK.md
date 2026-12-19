@@ -85,6 +85,11 @@ main, and GPU1 (bus `18:00.0`, air x8 P100) CUDA1 peer.
   sequential-row AVX-512 CPU GEMV: 96.4 → 108.9 tok/s, prefill 240.5 → 276.6.
 - **Context cost correction** — 256K costs ~1.66 GiB over 128K (8 trunk + MTP DSA caches +
   indexer scratch; ~13.25 KiB/token total), not 0.41 GiB; 32K → 256K is ~2.9 GiB.
+- **MTP reset rollback guard** (`7c855c5`, ported from upstream Strata `7f95918`) — `reset_state()`
+  now clears the 4-slot GDP `q/k/v_conv_hist` and `ssm_hist` buffers, and `step_mtp_greedy()` falls
+  back to plain decode if any GDP layer lacks `ssm_hist`. Prevents a rejected draft from rolling back
+  using history left over from a previous request. Verified: `nc_unit_test` ALL PASS; bench unchanged
+  at ~108–112 tok/s decode / 276–277 pp; live smoke `17*23 → 391`.
 
 ## Rejected experiments (do not re-derive)
 
