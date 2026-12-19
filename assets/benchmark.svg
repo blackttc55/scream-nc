@@ -1,96 +1,155 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="860" viewBox="0 0 1200 860" role="img" aria-label="Scream-NC benchmarks">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="880" viewBox="0 0 1200 880" role="img" aria-label="Scream-NC benchmark charts">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#070c16"/><stop offset="1" stop-color="#0c1020"/></linearGradient>
-    <linearGradient id="barG" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#94a3b8"/><stop offset="1" stop-color="#64748b"/></linearGradient>
-    <linearGradient id="barB" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#38bdf8"/></linearGradient>
-    <linearGradient id="barC" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
-    <linearGradient id="barG2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
-    <filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset="1" stop-color="#0c1022"/>
+    </linearGradient>
+    <linearGradient id="gray" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1d4ed8"/><stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="cyanViolet" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#67e8f9"/>
+    </linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="0.5" stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
   </defs>
-  <rect width="1200" height="860" rx="22" fill="url(#bg)"/>
-  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">
-    <text x="40" y="48" fill="#f8fafc" font-size="34" font-weight="800">Measured on 2× Tesla P100</text>
-    <text x="40" y="80" fill="#94a3b8" font-size="16">i9-9820X · 15 CPU threads · 262,144 ctx · MXFP4 experts + Q8_0 dense · MTP depth 2 · balanced peer placement</text>
 
-    <!-- decode panel -->
-    <rect x="40" y="104" width="560" height="300" rx="18" fill="#0b1424" stroke="#1e293b"/>
-    <text x="64" y="140" fill="#67e8f9" font-size="17" font-weight="800" letter-spacing="1.1">DECODE · tg64 tok/s · HIGHER IS BETTER</text>
-    <g font-size="17" fill="#cbd5e1">
-      <text x="64" y="192">Strata baseline</text>
-      <text x="64" y="234">Peer kernels + MTP2</text>
-      <text x="64" y="276">First fast config</text>
-      <text x="64" y="318" fill="#f8fafc" font-weight="800">Final balanced</text>
+  <rect width="1200" height="880" rx="24" fill="url(#bg)"/>
+  <circle cx="1120" cy="80" r="210" fill="#7c3aed" opacity="0.09"/>
+  <circle cx="80" cy="820" r="220" fill="#06b6d4" opacity="0.07"/>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="42" y="56" fill="#f8fafc" font-size="34" font-weight="900" letter-spacing="-0.8">Measured on 2× Tesla P100</text>
+    <text x="42" y="86" fill="#94a3b8" font-size="15">Mistral 5 Nano · MXFP4 experts + Q8_0 dense · pp128 / tg64 · MTP depth 2 · 256K context · 15 threads · balanced peer placement</text>
+    <rect x="976" y="30" width="182" height="32" rx="16" fill="#052e2b" stroke="#34d399" stroke-opacity="0.6"/>
+    <circle cx="995" cy="46" r="4" fill="#34d399" filter="url(#glow)"/>
+    <text x="1008" y="51" fill="#a7f3d0" font-size="12" font-weight="800" letter-spacing="0.8">UNIT TESTS · ALL PASS</text>
+
+    <!-- Panel 1: headline benchmarks -->
+    <rect x="40" y="126" width="548" height="350" rx="18" fill="#0b1424" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="64" y="164" fill="#67e8f9" font-size="16" font-weight="800" letter-spacing="1.2">HEADLINE BENCHMARKS · TOK/S</text>
+    <text x="64" y="187" fill="#64748b" font-size="13">Strata phase-1 baseline vs Scream-NC · higher is better</text>
+
+    <!-- decode rows -->
+    <text x="64" y="242" fill="#94a3b8" font-size="14" font-weight="600">Decode · baseline</text>
+    <rect x="236" y="224" width="129" height="25" rx="6" fill="url(#gray)"/>
+    <text x="375" y="242" fill="#cbd5e1" font-size="15" font-weight="700">49.8</text>
+
+    <text x="64" y="292" fill="#e2e8f0" font-size="14" font-weight="700">Decode · Scream-NC</text>
+    <rect x="236" y="274" width="283" height="25" rx="6" fill="url(#cyanViolet)" filter="url(#soft)"/>
+    <text x="529" y="292" fill="#67e8f9" font-size="18" font-weight="900">108.9</text>
+    <rect x="448" y="216" width="64" height="24" rx="12" fill="#064e3b" stroke="#34d399" stroke-opacity="0.55"/>
+    <text x="480" y="232" text-anchor="middle" fill="#a7f3d0" font-size="12" font-weight="800">2.19×</text>
+
+    <!-- prefill rows -->
+    <text x="64" y="356" fill="#94a3b8" font-size="14" font-weight="600">Prefill · baseline</text>
+    <rect x="236" y="338" width="180" height="25" rx="6" fill="url(#gray)"/>
+    <text x="426" y="356" fill="#cbd5e1" font-size="15" font-weight="700">190</text>
+
+    <text x="64" y="406" fill="#e2e8f0" font-size="14" font-weight="700">Prefill · Scream-NC</text>
+    <rect x="236" y="388" width="263" height="25" rx="6" fill="url(#blue)" filter="url(#soft)"/>
+    <text x="509" y="406" fill="#93c5fd" font-size="18" font-weight="900">276.6</text>
+    <rect x="448" y="330" width="64" height="24" rx="12" fill="#172554" stroke="#60a5fa" stroke-opacity="0.5"/>
+    <text x="480" y="346" text-anchor="middle" fill="#bfdbfe" font-size="12" font-weight="800">1.46×</text>
+
+    <line x1="64" y1="438" x2="564" y2="438" stroke="#1e293b"/>
+    <text x="64" y="462" fill="#64748b" font-size="12">Two clean repeats: 108.25 / 108.93 decode · 274.0 / 276.6 prefill</text>
+
+    <!-- Panel 2: squeeze progression -->
+    <rect x="612" y="126" width="548" height="350" rx="18" fill="#0b1424" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="636" y="164" fill="#a78bfa" font-size="16" font-weight="800" letter-spacing="1.2">THE SQUEEZE PATH · DECODE TOK/S</text>
+    <text x="636" y="187" fill="#64748b" font-size="13">49.8 → 108.9 tok/s across five measured stages</text>
+
+    <g font-size="13" fill="#cbd5e1">
+      <text x="636" y="242">Strata baseline</text>
+      <rect x="790" y="224" width="120" height="22" rx="6" fill="url(#gray)"/>
+      <text x="918" y="241" fill="#94a3b8" font-size="14" font-weight="700">49.8</text>
+
+      <text x="636" y="282">Peer kernels + MTP</text>
+      <rect x="790" y="264" width="174" height="22" rx="6" fill="url(#blue)"/>
+      <text x="972" y="281" fill="#93c5fd" font-size="14" font-weight="700">72.7</text>
+
+      <text x="636" y="322">MTP2 + planning overlap</text>
+      <rect x="790" y="304" width="213" height="22" rx="6" fill="url(#cyanViolet)"/>
+      <text x="1011" y="321" fill="#a5f3fc" font-size="14" font-weight="700">88.6</text>
+
+      <text x="636" y="362">Threads + 256K context</text>
+      <rect x="790" y="344" width="231" height="22" rx="6" fill="url(#green)"/>
+      <text x="1029" y="361" fill="#a7f3d0" font-size="14" font-weight="700">96.4</text>
+
+      <text x="636" y="406" fill="#f8fafc" font-weight="800">Final squeeze</text>
+      <rect x="790" y="384" width="261" height="26" rx="7" fill="url(#pink)" filter="url(#soft)"/>
+      <text x="1060" y="403" fill="#f5d0fe" font-size="18" font-weight="900">108.9</text>
     </g>
+    <text x="636" y="444" fill="#64748b" font-size="12">Final squeeze = balanced peer experts + sequential-row AVX-512 CPU GEMV + 15 threads</text>
+    <text x="636" y="462" fill="#64748b" font-size="12">+0.35 GiB VRAM reserve · 243/512 expert slots/MoE in VRAM</text>
+
+    <!-- Panel 3: lookup drafter -->
+    <rect x="40" y="500" width="360" height="300" rx="18" fill="#0b1424" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="64" y="538" fill="#34d399" font-size="16" font-weight="800" letter-spacing="1.2">PROMPT LOOKUP DRAFTER</text>
+    <text x="64" y="560" fill="#64748b" font-size="13">copy-heavy prompt · tg tok/s</text>
+
+    <line x1="64" y1="744" x2="376" y2="744" stroke="#334155"/>
+    <rect x="104" y="627" width="76" height="117" rx="8" fill="url(#gray)"/>
+    <text x="142" y="614" text-anchor="middle" fill="#cbd5e1" font-size="18" font-weight="800">78.0</text>
+    <text x="142" y="770" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">OFF</text>
+
+    <rect x="224" y="614" width="76" height="130" rx="8" fill="url(#green)" filter="url(#soft)"/>
+    <text x="262" y="600" text-anchor="middle" fill="#a7f3d0" font-size="18" font-weight="900">86.3</text>
+    <text x="262" y="770" text-anchor="middle" fill="#a7f3d0" font-size="13" font-weight="800">ON</text>
+
+    <rect x="172" y="686" width="76" height="24" rx="12" fill="#064e3b" stroke="#34d399" stroke-opacity="0.55"/>
+    <text x="210" y="702" text-anchor="middle" fill="#a7f3d0" font-size="12" font-weight="800">+10.7%</text>
+    <text x="64" y="792" fill="#64748b" font-size="11">NC_LOOKUP default on · NC_LOOKUP_N=6 · exact-verified drafts</text>
+
+    <!-- Panel 4: thread sweep -->
+    <rect x="424" y="500" width="736" height="300" rx="18" fill="#0b1424" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="448" y="538" fill="#fbbf24" font-size="16" font-weight="800" letter-spacing="1.2">THREAD SWEEP · PRE-BALANCE DECODE TOK/S</text>
+    <text x="448" y="560" fill="#64748b" font-size="13">i9-9820X (10C/20T) · 8–18 threads · 15 threads became the optimum after balance changes</text>
+
+    <line x1="456" y1="726" x2="1130" y2="726" stroke="#334155"/>
+    <!-- bars: value scaling 1.35 px per tok/s; baseline y 726 -->
     <g>
-      <rect x="280" y="174" width="109" height="27" rx="7" fill="url(#barG)"/>
-      <text x="401" y="195" fill="#e2e8f0" font-size="19" font-weight="800">49.8</text>
-      <rect x="280" y="216" width="193" height="27" rx="7" fill="url(#barB)"/>
-      <text x="485" y="237" fill="#e2e8f0" font-size="19" font-weight="800">88.6</text>
-      <rect x="280" y="258" width="210" height="27" rx="7" fill="url(#barC)"/>
-      <text x="502" y="279" fill="#e2e8f0" font-size="19" font-weight="800">96.4</text>
-      <rect x="280" y="300" width="238" height="29" rx="7" fill="url(#barG2)" filter="url(#glow)"/>
-      <text x="530" y="322" fill="#f8fafc" font-size="20" font-weight="900">108.9</text>
+      <rect x="478" y="605" width="56" height="121" rx="7" fill="url(#blue)"/>
+      <text x="506" y="593" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">90.0</text>
+      <text x="506" y="746" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">8</text>
+
+      <rect x="586" y="601" width="56" height="125" rx="7" fill="url(#blue)"/>
+      <text x="614" y="589" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">92.8</text>
+      <text x="614" y="746" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">10</text>
+
+      <rect x="694" y="598" width="56" height="128" rx="7" fill="url(#cyanViolet)"/>
+      <text x="722" y="586" text-anchor="middle" fill="#a5f3fc" font-size="14" font-weight="700">95.2</text>
+      <text x="722" y="746" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">12</text>
+
+      <rect x="802" y="596" width="56" height="130" rx="7" fill="url(#pink)" filter="url(#soft)"/>
+      <text x="830" y="584" text-anchor="middle" fill="#f5d0fe" font-size="15" font-weight="900">96.4</text>
+      <text x="830" y="746" text-anchor="middle" fill="#f5d0fe" font-size="13" font-weight="900">14</text>
+
+      <rect x="910" y="611" width="56" height="115" rx="7" fill="url(#blue)"/>
+      <text x="938" y="599" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">85.2</text>
+      <text x="938" y="746" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">16</text>
+
+      <rect x="1018" y="617" width="56" height="109" rx="7" fill="url(#blue)"/>
+      <text x="1046" y="605" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">80.9</text>
+      <text x="1046" y="746" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="700">18</text>
     </g>
-    <text x="64" y="356" fill="#94a3b8" font-size="15">Two clean repeats: 108.25 / 108.93 tok/s</text>
-    <text x="64" y="382" fill="#94a3b8" font-size="15">Live short-chat smoke: ~130 tok/s · 17×23 → 391</text>
+    <text x="448" y="786" fill="#94a3b8" font-size="12">Final live config: <tspan fill="#67e8f9" font-weight="800">15 threads</tspan> after the balanced-placement + sequential-row changes → <tspan fill="#67e8f9" font-weight="800">108.9 tok/s</tspan></text>
+    <text x="448" y="806" fill="#64748b" font-size="11">20 threads intentionally avoided — leave a core for the desktop</text>
 
-    <!-- prefill panel -->
-    <rect x="620" y="104" width="540" height="300" rx="18" fill="#0b1424" stroke="#1e293b"/>
-    <text x="644" y="140" fill="#c4b5fd" font-size="17" font-weight="800" letter-spacing="1.1">PREFILL · pp128 tok/s</text>
-    <g font-size="17" fill="#cbd5e1">
-      <text x="644" y="222">Strata baseline</text>
-      <text x="644" y="322" fill="#f8fafc" font-weight="800">Scream-NC final</text>
-    </g>
-    <rect x="820" y="200" width="164" height="32" rx="8" fill="url(#barG)"/>
-    <text x="996" y="224" fill="#e2e8f0" font-size="21" font-weight="800">190.0</text>
-    <rect x="820" y="300" width="239" height="34" rx="8" fill="url(#barC)" filter="url(#glow)"/>
-    <text x="1071" y="326" fill="#f8fafc" font-size="23" font-weight="900">276.6</text>
-    <text x="644" y="358" fill="#94a3b8" font-size="15">Two repeats: 274.0 / 276.6 · +45% vs baseline</text>
-    <text x="644" y="384" fill="#94a3b8" font-size="15">Main: dense/GDP/DSA · peer: hot experts in parallel</text>
-
-    <!-- final squeeze -->
-    <rect x="40" y="430" width="720" height="380" rx="18" fill="#0b1424" stroke="#1e293b"/>
-    <text x="64" y="470" fill="#6ee7b7" font-size="17" font-weight="800" letter-spacing="1.1">THE FINAL SQUEEZE · 96.4 → 108.9 TOK/S</text>
-
-    <circle cx="78" cy="516" r="12" fill="#22d3ee" opacity="0.22"/><circle cx="78" cy="516" r="5" fill="#22d3ee"/>
-    <text x="104" y="523" fill="#f8fafc" font-size="21" font-weight="800">Balanced expert placement (peer-first)</text>
-    <text x="104" y="555" fill="#94a3b8" font-size="17">Greedy route-mass split: main 79 / peer 164 slots per MoE.</text>
-    <text x="104" y="582" fill="#94a3b8" font-size="17">Peer carries the hot tier and overlaps main’s mixer/GDP path.</text>
-
-    <circle cx="78" cy="634" r="12" fill="#a78bfa" opacity="0.22"/><circle cx="78" cy="634" r="5" fill="#a78bfa"/>
-    <text x="104" y="641" fill="#f8fafc" font-size="21" font-weight="800">Sequential-row AVX-512 CPU GEMV</text>
-    <text x="104" y="673" fill="#94a3b8" font-size="17">CPU MXFP4 fallback reads contiguous packed rows (384 B / 2 KiB).</text>
-    <text x="104" y="700" fill="#94a3b8" font-size="17">No more four interleaved strided streams on the CPU miss path.</text>
-
-    <circle cx="78" cy="752" r="12" fill="#34d399" opacity="0.22"/><circle cx="78" cy="752" r="5" fill="#34d399"/>
-    <text x="104" y="759" fill="#f8fafc" font-size="21" font-weight="800">15 CPU threads + 0.35 GiB VRAM reserve</text>
-    <text x="104" y="791" fill="#94a3b8" font-size="17">75% SMT optimum (leaves a desktop core); 243 expert slots/MoE.</text>
-
-    <!-- stats -->
-    <rect x="780" y="430" width="380" height="380" rx="18" fill="#0b1424" stroke="#1e293b"/>
-    <text x="804" y="470" fill="#f0abfc" font-size="17" font-weight="800" letter-spacing="1.1">AT A GLANCE</text>
-
-    <rect x="804" y="490" width="164" height="92" rx="12" fill="#0f1b2e" stroke="#22d3ee" stroke-opacity="0.35"/>
-    <text x="820" y="518" fill="#94a3b8" font-size="13" font-weight="700">CONTEXT</text>
-    <text x="820" y="556" fill="#f8fafc" font-size="30" font-weight="900">256K</text>
-
-    <rect x="980" y="490" width="156" height="92" rx="12" fill="#0f1b2e" stroke="#a78bfa" stroke-opacity="0.35"/>
-    <text x="996" y="518" fill="#94a3b8" font-size="13" font-weight="700">LIVE SMOKE</text>
-    <text x="996" y="556" fill="#f8fafc" font-size="24" font-weight="900">~130 tok/s</text>
-
-    <rect x="804" y="594" width="164" height="92" rx="12" fill="#0f1b2e" stroke="#34d399" stroke-opacity="0.35"/>
-    <text x="820" y="622" fill="#94a3b8" font-size="13" font-weight="700">MTP</text>
-    <text x="820" y="660" fill="#f8fafc" font-size="23" font-weight="900">2.41 tok/step</text>
-
-    <rect x="980" y="594" width="156" height="92" rx="12" fill="#0f1b2e" stroke="#f472b6" stroke-opacity="0.35"/>
-    <text x="996" y="622" fill="#94a3b8" font-size="13" font-weight="700">VRAM SLOTS</text>
-    <text x="996" y="660" fill="#f8fafc" font-size="18" font-weight="900">47.5% (7047)</text>
-
-    <rect x="804" y="698" width="332" height="88" rx="12" fill="#0f1b2e" stroke="#fbbf24" stroke-opacity="0.3"/>
-    <text x="820" y="726" fill="#94a3b8" font-size="13" font-weight="700">FINAL PROFILE</text>
-    <text x="820" y="752" fill="#e2e8f0" font-size="16" font-weight="700">moe_finish 6.3 ms · mix_gdp 6.0 ms</text>
-    <text x="820" y="774" fill="#94a3b8" font-size="14">dense 0.75 ms · call ~17.3 ms · step ~22.9 ms</text>
-
-    <text x="56" y="842" fill="#64748b" font-size="14">Rejected: split GDP (per-layer sync), DMA expert cache, lossy S2/S3/S4_K sidecars, MTP depth 3, &gt;15 threads.</text>
+    <text x="40" y="846" fill="#64748b" font-size="12">Reference box: i9-9820X (10C/20T · AVX-512F/BW/DQ/VL) · ~110 GiB DDR4-2400 · 2× Tesla P100-PCIE-16GB (sm_60, watercooled main + air peer) · CUDA 12.9.2 · g++-14</text>
+    <text x="40" y="864" fill="#475569" font-size="11">Model: NemoChonk-Nano-95B-A7B-Preview MXFP4_MOE (51.4 GiB, 95.2B total / 6.7B active) · ctx 262,144 · --promote 0 · --vram-reserve-gb 0.35</text>
   </g>
 </svg>

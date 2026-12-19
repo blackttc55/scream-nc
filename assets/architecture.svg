@@ -1,104 +1,170 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="780" viewBox="0 0 1280 780" role="img" aria-label="Scream-NC architecture">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-label="Scream-NC architecture on 2x Tesla P100">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#070c16"/><stop offset="1" stop-color="#0d1222"/></linearGradient>
-    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#082a3a"/><stop offset="1" stop-color="#0a1b2e"/></linearGradient>
-    <linearGradient id="peer" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e1745"/><stop offset="1" stop-color="#12152c"/></linearGradient>
-    <linearGradient id="cpu" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10251f"/><stop offset="1" stop-color="#0d1a1c"/></linearGradient>
-    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset="0.5" stop-color="#818cf8"/><stop offset="1" stop-color="#e879f9"/></linearGradient>
-    <filter id="glow"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-    <marker id="arrC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#22d3ee"/></marker>
-    <marker id="arrP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c084fc"/></marker>
-    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#34d399"/></marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset="1" stop-color="#0b1020"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d192e"/><stop offset="1" stop-color="#0a1120"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#e879f9"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="linkGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="0.5" stop-color="#818cf8"/><stop offset="1" stop-color="#e879f9"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
   </defs>
-  <rect width="1280" height="780" rx="22" fill="url(#bg)"/>
-  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">
-    <text x="52" y="54" fill="#f8fafc" font-size="30" font-weight="800">Scream-NC data plane</text>
-    <text x="52" y="82" fill="#94a3b8" font-size="15">Both P100s execute every layer. Main owns dense/KV/head; peer owns a second expert tier; CPU experts handle the remaining misses.</text>
 
-    <!-- CPU / RAM -->
-    <rect x="52" y="104" width="1176" height="152" rx="18" fill="url(#cpu)" stroke="#34d399" stroke-opacity="0.5" stroke-width="1.5"/>
-    <text x="78" y="138" fill="#6ee7b7" font-size="14" font-weight="800" letter-spacing="1.7">HOST CPU + RAM</text>
-    <rect x="78" y="154" width="540" height="78" rx="12" fill="#071713" stroke="#34d399" stroke-opacity="0.35"/>
-    <text x="98" y="184" fill="#e2e8f0" font-size="19" font-weight="700">i9-9820X · 10C/20T · AVX-512F/BW/DQ/VL</text>
-    <text x="98" y="211" fill="#94a3b8" font-size="14">CPU expert miss path · AVX-512 MXFP4 kernels · 15 threads (measured optimum)</text>
-    <rect x="640" y="154" width="560" height="78" rx="12" fill="#071713" stroke="#34d399" stroke-opacity="0.35"/>
-    <text x="660" y="184" fill="#e2e8f0" font-size="19" font-weight="700">Host expert arena · ~24 GiB pinned/mapped</text>
-    <text x="660" y="211" fill="#94a3b8" font-size="14">Remaining 14,848 − 7,047 experts · shared across layers · 3.34 MiB per MXFP4 expert</text>
-    <!-- CPU arrows to GPUs -->
-    <path d="M250 258 C250 288 290 288 304 322" fill="none" stroke="#34d399" stroke-width="2.5" stroke-dasharray="7 6" marker-end="url(#arrG)"/>
-    <path d="M1010 258 C1010 288 970 288 956 322" fill="none" stroke="#34d399" stroke-width="2.5" stroke-dasharray="7 6" marker-end="url(#arrG)"/>
-    <text x="188" y="300" fill="#6ee7b7" font-size="13" font-weight="600">CPU expert misses</text>
-    <text x="930" y="300" fill="#6ee7b7" font-size="13" font-weight="600">peer CPU misses</text>
+  <rect width="1280" height="800" rx="24" fill="url(#bg)"/>
+  <circle cx="1180" cy="90" r="240" fill="#7c3aed" opacity="0.09"/>
+  <circle cx="80" cy="740" r="220" fill="#22d3ee" opacity="0.07"/>
 
-    <!-- Main GPU -->
-    <rect x="52" y="340" width="540" height="306" rx="20" fill="url(#main)" stroke="#22d3ee" stroke-width="2"/>
-    <rect x="52" y="340" width="540" height="48" rx="20" fill="#07202d"/>
-    <text x="78" y="371" fill="#67e8f9" font-size="15" font-weight="800" letter-spacing="1.2">MAIN · GPU 2 · WATERCOOLED P100 x16 · CUDA 0</text>
-    <g fill="#0a1625" stroke="#22d3ee" stroke-opacity="0.35">
-      <rect x="78" y="408" width="240" height="72" rx="10"/>
-      <rect x="330" y="408" width="236" height="72" rx="10"/>
-      <rect x="78" y="492" width="240" height="72" rx="10"/>
-      <rect x="330" y="492" width="236" height="72" rx="10"/>
-    </g>
-    <g fill="#e2e8f0" font-size="16" font-weight="700">
-      <text x="96" y="437">Dense + router + GDP + DSA</text>
-      <text x="348" y="437">KV / indexer scratch</text>
-      <text x="96" y="521">Expert slots 79 / 512</text>
-      <text x="348" y="521">lm_head half</text>
-    </g>
-    <g fill="#94a3b8" font-size="13">
-      <text x="96" y="462">Q8_0 + software DP4A · 256K ctx</text>
-      <text x="348" y="462">256K positions · DSA idx scores</text>
-      <text x="96" y="546">7.13 GiB VRAM pool</text>
-      <text x="348" y="546">Q8_0 rows split over P2P</text>
-    </g>
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="42" y="54" fill="#f8fafc" font-size="32" font-weight="900" letter-spacing="-0.8">How one token flows across 2× P100</text>
+    <text x="42" y="82" fill="#94a3b8" font-size="15">Both cards run every MoE layer · hot experts on peer · cold experts on AVX-512 CPU · exact-verified MTP + lookup drafting</text>
 
-    <!-- Peer GPU -->
-    <rect x="688" y="340" width="540" height="306" rx="20" fill="url(#peer)" stroke="#c084fc" stroke-width="2"/>
-    <rect x="688" y="340" width="540" height="48" rx="20" fill="#1b153c"/>
-    <text x="714" y="371" fill="#d8b4fe" font-size="15" font-weight="800" letter-spacing="1.2">PEER · GPU 1 · AIR P100 x8 · CUDA 1</text>
-    <g fill="#11132a" stroke="#c084fc" stroke-opacity="0.35">
-      <rect x="714" y="408" width="238" height="156" rx="10"/>
-      <rect x="970" y="408" width="232" height="72" rx="10"/>
-      <rect x="970" y="492" width="232" height="72" rx="10"/>
-    </g>
-    <text x="732" y="440" fill="#e2e8f0" font-size="16" font-weight="700">Expert slots 164 / 512</text>
-    <text x="732" y="466" fill="#94a3b8" font-size="13">14.80 GiB VRAM pool</text>
-    <text x="732" y="494" fill="#cbd5e1" font-size="14">Hot GPU experts balanced to peer</text>
-    <text x="732" y="519" fill="#cbd5e1" font-size="14">overlapping main mixer/dense path</text>
-    <text x="732" y="546" fill="#94a3b8" font-size="13">P2P hidden copy + direct signal</text>
-    <text x="988" y="437" fill="#e2e8f0" font-size="16" font-weight="700">lm_head half</text>
-    <text x="988" y="462" fill="#94a3b8" font-size="13">peer logits gather</text>
-    <text x="988" y="521" fill="#e2e8f0" font-size="16" font-weight="700">MTP draft head</text>
-    <text x="988" y="546" fill="#94a3b8" font-size="13">depth 2 · blk.40 nextn</text>
+    <!-- Top input / tokenizer strip -->
+    <rect x="40" y="104" width="1200" height="44" rx="12" fill="#0b172b" stroke="#1e293b"/>
+    <circle cx="64" cy="126" r="5" fill="#22d3ee" filter="url(#glow)"/>
+    <text x="80" y="131" fill="#cbd5e1" font-size="13" font-weight="700">TOKEN IDs · PROMPT / CONTEXT HISTORY</text>
+    <path d="M340 126 H460" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 4"/>
+    <text x="482" y="131" fill="#94a3b8" font-size="13" font-weight="600">Mistral v15 template · Tekken v15 tokenizer (262,144 vocab) · 256K context</text>
+    <path d="M1040 126 H1066" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 4"/>
+    <text x="1224" y="131" text-anchor="end" fill="#67e8f9" font-size="13" font-weight="800">OUTPUT TOKENS →</text>
 
-    <!-- P2P arrows -->
-    <path d="M594 470 H686" stroke="#e879f9" stroke-width="4" stroke-linecap="round"/>
-    <path d="M598 500 H682" stroke="#22d3ee" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="6 6"/>
-    <rect x="588" y="452" width="104" height="28" rx="14" fill="#1f1235" stroke="#e879f9" stroke-opacity="0.7"/>
-    <text x="640" y="471" fill="#f0abfc" font-size="12" font-weight="800" text-anchor="middle">P2P · PCIe</text>
-    <text x="640" y="536" fill="#cbd5e1" font-size="12" text-anchor="middle">expert tasks</text>
-    <text x="640" y="553" fill="#cbd5e1" font-size="12" text-anchor="middle">hidden / logits</text>
-
-    <!-- Bottom flow -->
-    <rect x="52" y="680" width="1176" height="64" rx="16" fill="#0a1220" stroke="#334155"/>
-    <g font-size="14" font-weight="700">
-      <text x="78" y="718" fill="#67e8f9">FLOW</text>
-      <text x="142" y="718" fill="#e2e8f0">router top-10</text>
-      <text x="252" y="718" fill="#64748b">→</text>
-      <text x="278" y="718" fill="#e2e8f0">main VRAM</text>
-      <text x="376" y="718" fill="#64748b">/</text>
-      <text x="398" y="718" fill="#e2e8f0">peer VRAM</text>
-      <text x="496" y="718" fill="#64748b">/</text>
-      <text x="518" y="718" fill="#6ee7b7">CPU AVX-512</text>
-      <text x="628" y="718" fill="#64748b">→</text>
-      <text x="654" y="718" fill="#e2e8f0">latent sum</text>
-      <text x="748" y="718" fill="#64748b">→</text>
-      <text x="774" y="718" fill="#e2e8f0">split lm_head</text>
-      <text x="892" y="718" fill="#64748b">→</text>
-      <text x="918" y="718" fill="#e2e8f0">logits / argmax</text>
-      <rect x="1032" y="694" width="172" height="34" rx="17" fill="#0d1b2d" stroke="#818cf8" stroke-opacity="0.6"/>
-      <text x="1118" y="716" fill="#c7d2fe" font-size="12" text-anchor="middle">route-profile placement</text>
+    <!-- GPU 0 MAIN -->
+    <g filter="url(#soft)">
+      <rect x="40" y="172" width="360" height="500" rx="18" fill="url(#panel)" stroke="#22d3ee" stroke-opacity="0.35"/>
     </g>
+    <rect x="40" y="172" width="360" height="58" rx="18" fill="#0c2233"/>
+    <rect x="40" y="212" width="360" height="18" fill="#0c2233"/>
+    <circle cx="70" cy="201" r="15" fill="#083344" stroke="#22d3ee" stroke-opacity="0.7"/>
+    <text x="70" y="206" text-anchor="middle" fill="#67e8f9" font-size="13" font-weight="900">01</text>
+    <text x="96" y="198" fill="#f8fafc" font-size="18" font-weight="800">MAIN GPU · CUDA 0</text>
+    <text x="96" y="217" fill="#94a3b8" font-size="12">Tesla P100 16GB · watercooled x16 · 65:00</text>
+
+    <rect x="60" y="248" width="320" height="112" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="76" y="274" fill="#67e8f9" font-size="12" font-weight="800" letter-spacing="1">DENSE · ROUTER · MIXERS</text>
+    <text x="76" y="300" fill="#cbd5e1" font-size="13">Q8_0 dense + Q8_1 DP4A · GDP recurrence rewrite</text>
+    <text x="76" y="322" fill="#cbd5e1" font-size="13">DSA MQA + Lightning Indexer · wide residual</text>
+    <text x="76" y="344" fill="#94a3b8" font-size="12">MoE launch + host plan overlapped with mixer</text>
+
+    <rect x="60" y="372" width="320" height="78" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="76" y="398" fill="#67e8f9" font-size="12" font-weight="800" letter-spacing="1">KV CACHE + INDEXER SCRATCH</text>
+    <text x="76" y="422" fill="#cbd5e1" font-size="13">256K context · ~13.25 KiB/token</text>
+    <text x="76" y="440" fill="#94a3b8" font-size="12">~1.66 GiB extra vs 128K</text>
+
+    <rect x="60" y="462" width="154" height="88" rx="12" fill="#0a1628" stroke="#22d3ee" stroke-opacity="0.28"/>
+    <text x="76" y="486" fill="#94a3b8" font-size="11" font-weight="800" letter-spacing="1">EXPERT TIER</text>
+    <text x="76" y="522" fill="#f8fafc" font-size="30" font-weight="900">79<tspan fill="#64748b" font-size="18">/512</tspan></text>
+    <text x="76" y="540" fill="#64748b" font-size="11">slots/MoE</text>
+
+    <rect x="226" y="462" width="154" height="88" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="242" y="486" fill="#94a3b8" font-size="11" font-weight="800" letter-spacing="1">SPLIT LM_HEAD</text>
+    <text x="242" y="518" fill="#f8fafc" font-size="22" font-weight="900">1/2</text>
+    <text x="242" y="540" fill="#64748b" font-size="11">first rows</text>
+
+    <rect x="60" y="562" width="320" height="86" rx="12" fill="#071a2b" stroke="#22d3ee" stroke-opacity="0.25"/>
+    <text x="76" y="586" fill="#a5f3fc" font-size="12" font-weight="800" letter-spacing="1">WHY MAIN LEADS</text>
+    <text x="76" y="609" fill="#cbd5e1" font-size="12">Keeps dense, mixer and KV path hot; offloads</text>
+    <text x="76" y="627" fill="#cbd5e1" font-size="12">hot experts to peer so both cards stay busy.</text>
+    <text x="76" y="644" fill="#64748b" font-size="11">P2P: 65:00 x16 ↔ 18:00 x8</text>
+
+    <!-- P2P link middle -->
+    <rect x="412" y="388" width="36" height="72" rx="10" fill="#111a33" stroke="#818cf8" stroke-opacity="0.45"/>
+    <path d="M420 410 H440 M436 404 L442 410 L436 416" stroke="#a5b4fc" stroke-width="2" fill="none"/>
+    <path d="M440 438 H420 M424 432 L418 438 L424 444" stroke="#c4b5fd" stroke-width="2" fill="none"/>
+    <text x="430" y="482" text-anchor="middle" fill="#a5b4fc" font-size="10" font-weight="800" transform="rotate(90 430 482)">P2P</text>
+
+    <!-- GPU 1 PEER -->
+    <g filter="url(#soft)">
+      <rect x="460" y="172" width="360" height="500" rx="18" fill="url(#panel)" stroke="#a78bfa" stroke-opacity="0.35"/>
+    </g>
+    <rect x="460" y="172" width="360" height="58" rx="18" fill="#1b1740"/>
+    <rect x="460" y="212" width="360" height="18" fill="#1b1740"/>
+    <circle cx="490" cy="201" r="15" fill="#2e1065" stroke="#a78bfa" stroke-opacity="0.7"/>
+    <text x="490" y="206" text-anchor="middle" fill="#c4b5fd" font-size="13" font-weight="900">02</text>
+    <text x="516" y="198" fill="#f8fafc" font-size="18" font-weight="800">PEER GPU · CUDA 1</text>
+    <text x="516" y="217" fill="#94a3b8" font-size="12">Tesla P100 16GB · air x8 · 18:00</text>
+
+    <rect x="480" y="248" width="320" height="142" rx="12" fill="#0a1628" stroke="#a78bfa" stroke-opacity="0.3"/>
+    <text x="496" y="274" fill="#c4b5fd" font-size="12" font-weight="800" letter-spacing="1">HOT EXPERT TIER</text>
+    <text x="496" y="322" fill="#f8fafc" font-size="44" font-weight="900">164<tspan fill="#64748b" font-size="22">/512</tspan></text>
+    <text x="496" y="348" fill="#cbd5e1" font-size="13">slots/MoE · ranked by route profile</text>
+    <text x="496" y="370" fill="#94a3b8" font-size="12">Greedy balance NC_EXPERT_BALANCE=0.05</text>
+
+    <rect x="480" y="404" width="320" height="78" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="496" y="430" fill="#c4b5fd" font-size="12" font-weight="800" letter-spacing="1">SPLIT LM_HEAD · 2/2</text>
+    <text x="496" y="454" fill="#cbd5e1" font-size="13">Second half of logits · gathered over P2P</text>
+    <text x="496" y="472" fill="#94a3b8" font-size="12">Direct-signal flag avoids per-layer stream sync</text>
+
+    <rect x="480" y="496" width="320" height="86" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="496" y="522" fill="#c4b5fd" font-size="12" font-weight="800" letter-spacing="1">OVERLAP BY DESIGN</text>
+    <text x="496" y="546" fill="#cbd5e1" font-size="12">Peer experts run concurrently while main runs</text>
+    <text x="496" y="566" fill="#cbd5e1" font-size="12">its mixer / dense path. VRAM experts: 47.5%.</text>
+
+    <rect x="480" y="596" width="320" height="52" rx="12" fill="#0b172b" stroke="#1e293b"/>
+    <text x="496" y="618" fill="#94a3b8" font-size="11" font-weight="800" letter-spacing="1">VRAM BUDGET</text>
+    <text x="496" y="637" fill="#e2e8f0" font-size="12">~15.9 GiB used per P100 · 0.35 GiB reserve · sm_60</text>
+
+    <!-- CPU HOST -->
+    <g filter="url(#soft)">
+      <rect x="880" y="172" width="360" height="500" rx="18" fill="url(#panel)" stroke="#34d399" stroke-opacity="0.32"/>
+    </g>
+    <rect x="880" y="172" width="360" height="58" rx="18" fill="#0c2a24"/>
+    <rect x="880" y="212" width="360" height="18" fill="#0c2a24"/>
+    <circle cx="910" cy="201" r="15" fill="#064e3b" stroke="#34d399" stroke-opacity="0.7"/>
+    <text x="910" y="206" text-anchor="middle" fill="#a7f3d0" font-size="13" font-weight="900">03</text>
+    <text x="936" y="198" fill="#f8fafc" font-size="18" font-weight="800">HOST CPU + RAM</text>
+    <text x="936" y="217" fill="#94a3b8" font-size="12">i9-9820X 10C/20T · AVX-512 · 110 GiB DDR4</text>
+
+    <rect x="900" y="248" width="320" height="100" rx="12" fill="#0a1628" stroke="#34d399" stroke-opacity="0.26"/>
+    <text x="916" y="274" fill="#a7f3d0" font-size="12" font-weight="800" letter-spacing="1">HOST EXPERT ARENA</text>
+    <text x="916" y="312" fill="#f8fafc" font-size="36" font-weight="900">24.28 <tspan fill="#64748b" font-size="18">GiB</tspan></text>
+    <text x="916" y="336" fill="#94a3b8" font-size="12">remaining 269/512 slots/MoE · exact MXFP4</text>
+
+    <rect x="900" y="360" width="320" height="112" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="916" y="386" fill="#a7f3d0" font-size="12" font-weight="800" letter-spacing="1">AVX-512 MXFP4 CPU GEMV</text>
+    <text x="916" y="410" fill="#cbd5e1" font-size="12">Sequential contiguous rows · runtime dispatch</text>
+    <text x="916" y="432" fill="#cbd5e1" font-size="12">15 threads (75% SMT) · leaves a core free</text>
+    <text x="916" y="454" fill="#94a3b8" font-size="12">Overlaps main mixer; sync cost ~6.7 ms</text>
+
+    <rect x="900" y="484" width="320" height="112" rx="12" fill="#0a1628" stroke="#1e293b"/>
+    <text x="916" y="510" fill="#a7f3d0" font-size="12" font-weight="800" letter-spacing="1">SPECULATIVE DECODE</text>
+    <text x="916" y="534" fill="#cbd5e1" font-size="12">MTP head blk.40 · depth 2 · ~64–70% accept</text>
+    <text x="916" y="556" fill="#cbd5e1" font-size="12">N-gram lookup · default N=6 · exact-verified</text>
+    <text x="916" y="578" fill="#94a3b8" font-size="12">~2.4 tok/step · copy-heavy prompt +10.7%</text>
+
+    <rect x="900" y="608" width="320" height="42" rx="12" fill="#0b172b" stroke="#1e293b"/>
+    <text x="916" y="634" fill="#94a3b8" font-size="12">Host experts overlap the GPU mixer path</text>
+
+    <!-- Bottom strip -->
+    <rect x="40" y="696" width="1200" height="68" rx="14" fill="#0a1325" stroke="#1e293b"/>
+    <g font-size="12" font-weight="700">
+      <rect x="60" y="716" width="214" height="28" rx="14" fill="#0b172b" stroke="#22d3ee" stroke-opacity="0.35"/>
+      <text x="167" y="735" text-anchor="middle" fill="#a5f3fc">ROUTER → TOP-10 EXPERTS</text>
+      <text x="288" y="735" fill="#475569" font-size="16">→</text>
+      <rect x="310" y="716" width="248" height="28" rx="14" fill="#0b172b" stroke="#a78bfa" stroke-opacity="0.35"/>
+      <text x="434" y="735" text-anchor="middle" fill="#c4b5fd">PEER HOT EXPERTS + MAIN MIXER</text>
+      <text x="572" y="735" fill="#475569" font-size="16">→</text>
+      <rect x="594" y="716" width="250" height="28" rx="14" fill="#0b172b" stroke="#34d399" stroke-opacity="0.35"/>
+      <text x="719" y="735" text-anchor="middle" fill="#a7f3d0">AVX-512 CPU COLD EXPERTS</text>
+      <text x="858" y="735" fill="#475569" font-size="16">→</text>
+      <rect x="880" y="716" width="340" height="28" rx="14" fill="#0b172b" stroke="#f472b6" stroke-opacity="0.35"/>
+      <text x="1050" y="735" text-anchor="middle" fill="#f5d0fe">COMBINE · WIDE WRITE · NEXT TOKEN</text>
+    </g>
+    <text x="60" y="788" fill="#64748b" font-size="12">Measured on the reference 2×P100 box: 108.9 tok/s decode (tg64) · 276.6 tok/s prefill (pp128) · 256K context · nc_unit_test ALL PASS</text>
+    <text x="1220" y="788" text-anchor="end" fill="#475569" font-size="12">Scream-NC · MIT</text>
   </g>
 </svg>
